@@ -1,0 +1,121 @@
+<p align="center">
+  <img src="docs/icon.png" width="96" alt="">
+</p>
+
+<h1 align="center">Wallblink</h1>
+
+<p align="center">
+  Change your Windows wallpaper in the blink of an eye.<br>
+  Press a hotkey, pick a picture, done. Inspired by <a href="https://github.com/davatorium/rofi">rofi</a>.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Iam-Georg/wallblink/releases/latest"><b>Download</b></a> ·
+  <a href="#keys">Keys</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#build-it-yourself">Build it yourself</a>
+</p>
+
+![The Wallblink window: a search bar and a grid of wallpapers](docs/screenshot.png)
+
+## Features
+
+- **Instant.** The window is on screen about 15 ms after the hotkey.
+- **Small.** One .exe of about 1 MB, no installer, no admin rights, no runtime to install.
+- **Quiet.** Uses about 9 MB of memory in the background and no CPU time while idle.
+- **Keyboard first.** Type to filter, arrow keys to move, Enter to set. The mouse works too.
+- **Fits in.** Takes its color from your taskbar.
+- **Always up to date.** New, changed and deleted pictures show up by themselves.
+- **Safe with your pictures.** Originals are only ever read, never changed or deleted.
+- **Leaves games alone.** The hotkey uses the official `RegisterHotKey` function. No keyboard hooks, and it never touches other programs.
+
+Supports JPG, PNG, BMP and WebP. The interface is in English, or in German on a German Windows.
+
+## Get started
+
+1. Download `Wallblink.exe` from the [latest release](https://github.com/Iam-Georg/wallblink/releases/latest) and put it wherever you like.
+2. Start it. It waits in the system tray.
+3. Press <kbd>Win</kbd>+<kbd>Y</kbd> and click the folder button at the top right to choose your wallpaper folder.
+
+The .exe is not code-signed, so Windows SmartScreen may warn you the first time you start it. If you would rather not trust a download, you can [build it yourself](#build-it-yourself). The released file is built from this source code by [GitHub Actions](.github/workflows/build.yml).
+
+To start it with Windows, right-click the tray icon and choose **Start with Windows**.
+
+## Keys
+
+| Key | Action |
+| --- | --- |
+| <kbd>Win</kbd>+<kbd>Y</kbd> | Open or close (configurable) |
+| Type | Filter by name; several words in any order |
+| <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>Page Up</kbd> <kbd>Page Down</kbd> <kbd>Home</kbd> <kbd>End</kbd> | Move the highlight |
+| <kbd>Enter</kbd> or click | Set the wallpaper and close |
+| <kbd>Ctrl</kbd>+<kbd>R</kbd> | Random wallpaper (while the search is empty) |
+| <kbd>Ctrl</kbd>+<kbd>O</kbd> | Choose another folder |
+| <kbd>Esc</kbd> or click outside | Close without changing anything |
+
+A check mark shows the wallpaper that is currently set.
+
+## Configuration
+
+Settings are in `%LOCALAPPDATA%\Wallblink\config.ini`. Changes apply as soon as you save the file.
+
+```ini
+# Ctrl, Alt, Shift, Win + letter, digit, F1-F24 or Space
+hotkey = Win+Y
+
+# Folder with your pictures (subfolders are not included)
+folder = C:\Users\you\Pictures\wallpaper
+
+# software = little memory, leaves the graphics card alone
+# gpu      = graphics card, about 50 MB more memory
+renderer = software
+```
+
+## Measurements
+
+Measured on one PC: Windows 11, 1920×1080 at 165 Hz, software renderer.
+
+| | |
+| --- | --- |
+| Hotkey to visible window | 15 ms on average, 38 ms at most (20 openings) |
+| Enter to changed desktop | 47–84 ms (16 changes, pictures already prepared) |
+| Scrolling | 165 frames per second with 2000 pictures |
+| Memory while closed | about 9 MB (private working set) |
+| CPU while idle | 0 ms in 20 s |
+
+The first time it sees a folder, Wallblink prepares thumbnails and screen-sized copies in the background. Until that is finished, it uses more memory, and setting a large picture can take longer.
+
+Not tested yet: several monitors, display scaling other than 100 %, and Windows 10. Reports are welcome.
+
+## How it works
+
+- Plain C++20 with Win32, Direct2D, DirectWrite and DirectComposition. No frameworks.
+- The window is created once and stays ready, so opening it only has to draw one frame.
+- Pictures are decoded on background threads. The thread that draws the window never waits for them.
+- Thumbnails and screen-sized copies are cached in `%LOCALAPPDATA%\Wallblink` and cleaned up when a picture disappears.
+
+## Build it yourself
+
+You need [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases) (`ucrt-x86_64`). Unzip it anywhere, then run:
+
+```powershell
+.\build.ps1 -Toolchain C:\path\to\llvm-mingw
+```
+
+The result is `build\Wallblink.exe`. The tools used for measuring and stress testing are in [`tests`](tests).
+
+## Uninstall
+
+Turn off **Start with Windows** in the tray menu and choose **Quit**. Then delete `Wallblink.exe` and the folder `%LOCALAPPDATA%\Wallblink`. Your current wallpaper may be a prepared copy from that folder, so set it again in the Windows settings afterwards.
+
+## Roadmap
+
+- Linux version
+- Subfolders
+- A different wallpaper for each monitor
+
+Ideas and bug reports are welcome in the [issues](https://github.com/Iam-Georg/wallblink/issues).
+
+## License
+
+[MIT](LICENSE)

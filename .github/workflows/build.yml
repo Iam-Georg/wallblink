@@ -1,0 +1,60 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  LLVM_MINGW: llvm-mingw-20261215-ucrt-x86_64
+  LLVM_MINGW_TAG: '20261215'
+  LLVM_MINGW_SHA256: 3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download toolchain
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\toolchain.zip"
+          curl.exe -fsSL -o $zip "https://github.com/mstorsjo/llvm-mingw/releases/download/$env:LLVM_MINGW_TAG/$env:LLVM_MINGW.zip"
+          if ($LASTEXITCODE) { throw 'download failed' }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:LLVM_MINGW_SHA256) { throw 'checksum mismatch' }
+          Expand-Archive $zip $env:RUNNER_TEMP
+
+      - name: Build
+        shell: pwsh
+        run: ./build.ps1 -Toolchain "$env:RUNNER_TEMP\$env:LLVM_MINGW"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Wallblink
+          path: build/Wallblink.exe
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download ${{ github.run_id }} -n Wallblink
+          if ($LASTEXITCODE) { throw 'no build found' }
+          $sha = (Get-FileHash Wallblink.exe -Algorithm SHA256).Hash.ToLower()
+          "$sha  Wallblink.exe" | Set-Content SHA256SUMS.txt
+          gh release create $env:GITHUB_REF_NAME Wallblink.exe SHA256SUMS.txt --title "Wallblink $env:GITHUB_REF_NAME" --generate-notes
+          if ($LASTEXITCODE) { throw 'release failed' }

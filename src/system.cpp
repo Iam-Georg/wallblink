@@ -1,0 +1,82 @@
+#include "system.h"
+#include <algorithm>
+#include <shlwapi.h>
+#include <shobjidl.h>
+
+std::vector<FileEntry> scanFolder(const std::wstring& folder) {
+    std::vector<FileEntry> out;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileExW((folder + L"\\*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr,
+                                FIND_FIRST_EX_LARGE_FETCH);
+    if (h == INVALID_HANDLE_VALUE) return out;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        const wchar_t* ext = PathFindExtensionW(fd.cFileName);
+        static const wchar_t* const exts[] = {L".jpg", L".jpeg", L".png", L".bmp", L".webp"};
+        if (std::none_of(std::begin(exts), std::end(exts), [&](auto e) { return !_wcsicmp(e, ext); })) continue;
+        FileEntry e;
+        e.name = fd.cFileName;
+        e.path = folder + L"\\" + e.name;
+        e.key = fnv1a(e.path.data(), e.path.size() * sizeof(wchar_t));
+        e.key = fnv1a(&fd.ftLastWriteTime, sizeof fd.ftLastWriteTime, e.key);
+        e.key = fnv1a(&fd.nFileSizeLow, sizeof fd.nFileSizeLow, e.key);
+        out.push_back(std::move(e));
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    std::sort(out.begin(), out.end(), [](auto& a, auto& b) {
+        int c = StrCmpLogicalW(a.name.c_str(), b.name.c_str());
+        return c ? c < 0 : a.name < b.name;
+    });
+    return out;
+}
+
+HRESULT setWallpaper(const std::wstring& path) {
+    // Select "Fill"; SystemParametersInfo reads the mode from here.
+    const wchar_t* key = L"Control Panel\\Desktop";
+    auto put = [&](const wchar_t* name, const wchar_t* value) {
+        wchar_t cur[16] = L"";
+        DWORD n = sizeof cur;
+        if (RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_SZ, nullptr, cur, &n) != ERROR_SUCCESS || wcscmp(cur, value))
+            RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_SZ, value, DWORD((wcslen(value) + 1) * sizeof(wchar_t)));
+    };
+    put(L"WallpaperStyle", L"10");
+    put(L"TileWallpaper", L"0");
+    // Direct way: visible after about 80 ms. IDesktopWallpaper takes 550-800 ms (Explorer converts and fades).
+    if (SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, const_cast<wchar_t*>(path.c_str()), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE))
+        return S_OK;
+
+    ComPtr<IDesktopWallpaper> dw;
+    HRESULT hr = CoCreateInstance(__uuidof(DesktopWallpaper), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dw));
+    if (FAILED(hr)) return hr;
+    dw->SetPosition(DWPOS_FILL);
+    return dw->SetWallpaper(nullptr, path.c_str());
+}
+
+void ActionThread::start() {
+    t_ = std::thread([this] {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        for (;;) {
+            std::function<void()> f;
+            {
+                std::unique_lock l(m_);
+                cv_.wait(l, [&] { return stop_ || !q_.empty(); });
+                if (q_.empty()) break;   // finish everything before stopping
+                f = std::move(q_.front());
+                q_.pop_front();
+            }
+            f();
+        }
+        CoUninitialize();
+    });
+}
+
+void ActionThread::stop() {
+    { std::lock_guard l(m_); stop_ = true; }
+    cv_.notify_all();
+    if (t_.joinable()) t_.join();
+}
+
+void ActionThread::post(std::function<void()> f) {
+    { std::lock_guard l(m_); q_.push_back(std::move(f)); }
+    cv_.notify_all();
+}

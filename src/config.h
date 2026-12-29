@@ -1,0 +1,43 @@
+// Config file, watching the config and the picture folder, autostart.
+#pragma once
+#include "system.h"
+
+struct Config {
+    std::wstring hotkeyText = L"Win+Y";
+    UINT mods = MOD_WIN, vk = 'Y';
+    bool hotkeyValid = true;
+    std::wstring folder;
+    bool gpu = false;
+};
+
+// Creates the file with default values if it is missing.
+Config loadConfig(const std::wstring& file);
+
+// Windows folder dialog; writes the chosen folder to the config. false = cancelled.
+bool chooseFolder(const std::wstring& file);
+
+bool autostartEnabled();
+void setAutostart(bool on);
+// Updates the autostart entry if the .exe was moved.
+void refreshAutostart();
+
+// Reports new file lists and config changes via PostMessage. Sleeps otherwise.
+class Watcher {
+public:
+    void start(HWND notify, UINT msgFiles, UINT msgConfig, std::wstring dataDir, std::wstring folder);
+    void stop();
+    void setFolder(std::wstring folder);
+    std::vector<FileEntry> takeFiles(std::wstring& folder);
+
+private:
+    void run();
+    std::thread t_;
+    HWND notify_ = nullptr;
+    UINT msgFiles_ = 0, msgConfig_ = 0;
+    std::wstring dataDir_;
+    HANDLE wake_ = nullptr;
+    std::mutex m_;
+    std::wstring folder_, filesFolder_;
+    std::vector<FileEntry> files_;
+    bool stop_ = false;
+};

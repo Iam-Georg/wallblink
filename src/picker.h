@@ -1,0 +1,114 @@
+// The picker window: layout, drawing, input. Runs entirely on the UI thread.
+#pragma once
+#include "gfx.h"
+#include "system.h"
+#include "thumbs.h"
+#include <functional>
+#include <memory>
+#include <unordered_map>
+
+class Picker {
+public:
+    static constexpr UINT WM_THUMBS = WM_APP + 1;
+
+    std::function<void(const std::wstring& path)> onPick;   // original or prepared copy
+    std::function<void()> onChooseFolder;      // Ctrl+O
+    std::function<void(UINT msg)> onMessage;   // WM_APP+10 and above
+
+    bool create(HINSTANCE inst, const std::wstring& cacheDir, const std::wstring& screenDir, bool hardware);
+    void destroy();
+    HWND hwnd() const { return hwnd_; }
+
+    void setFiles(std::vector<FileEntry> files, std::wstring folder);
+    void show(double t0);
+    void hide(bool restoreFocus);
+    void toggle(double t0) { visible_ ? hide(true) : show(t0); }
+    void setStatus(std::wstring s);
+    void setHardware(bool on);
+
+    // Message loop; sleeps completely when idle.
+    int run();
+
+private:
+    enum class State { None, Queued, Ready, Broken };
+    struct Item {
+        FileEntry f;
+        std::wstring stem, lower;
+        State state = State::None;
+        ComPtr<ID2D1Bitmap1> bmp;
+        ComPtr<IDWriteTextLayout> label;
+        float fade = 0;
+        int busyTries = 0;
+    };
+    using ItemPtr = std::shared_ptr<Item>;
+
+    struct Layout {
+        int dpi = 0, cols = 4, rows = 4;
+        int tileW = 0, tileH = 0, gap = 0, pad = 0, labelH = 0, searchH = 0, rowH = 0;
+        int w = 0, h = 0, viewH = 0;
+        float s = 1;
+    };
+
+    static LRESULT CALLBACK wndProc(HWND, UINT, WPARAM, LPARAM);
+    LRESULT handle(UINT, WPARAM, LPARAM);
+    void onKey(WPARAM vk);
+    void onChar(wchar_t c);
+    void onThumbs();
+
+    static Layout computeLayout(const MONITORINFO& mi, UINT dpi);
+    void applyLayout(const Layout& l);
+    void applyFilter(bool resetSelection);
+    void select(int i, bool snap = false);
+    void scrollTo(float y, bool snap);
+    float maxScroll() const;
+    int hitTest(POINT p) const;
+    bool overFolderButton(POINT p) const;
+    void readCurrent();     // read the active wallpaper from Windows
+    void selectCurrent();   // move the highlight to the active wallpaper
+    void pick(int viewIndex);
+    void pickRandom();
+
+    void requestThumbs();
+    void releaseThumbs(bool all);
+    void prefetchAll();
+    SIZE screen_{};   // largest monitor width and height in pixels
+    bool ensureGfx();
+    void dropGfx();
+    void render(UINT sync);
+    void draw(ID2D1DeviceContext* dc);
+    void invalidate();
+    D2D1_POINT_2F tilePos(int i) const;
+
+    HWND hwnd_ = nullptr;
+    HWND prevFg_ = nullptr;
+    bool hardware_ = true;
+    bool visible_ = false;
+    bool dirty_ = false;
+
+    Gfx gfx_;
+    ComPtr<IDWriteFactory> dw_;
+    ComPtr<IDWriteTextFormat> fLabel_, fSearch_, fInfo_;
+    ComPtr<ID2D1SolidColorBrush> brush_;
+    ComPtr<ID2D1PathGeometry> corners_;   // area outside the rounded window corners
+    void buildCorners();
+    ThumbPool pool_;
+
+    Layout lay_;
+    std::wstring folder_;
+    std::vector<ItemPtr> items_;
+    std::vector<ItemPtr> view_;
+    std::unordered_map<uint64_t, ItemPtr> byKey_;
+    std::wstring filter_, status_;
+
+    uint64_t current_ = 0;   // key of the active wallpaper, 0 = not in this folder
+    int sel_ = 0, hover_ = -1;
+    bool hoverFolder_ = false;
+    D2D1_RECT_F folderBtn_{};   // folder button at the right of the search bar
+    POINT lastMouse_{-1, -1};
+    float scroll_ = 0, scrollTarget_ = 0;
+    float selX_ = 0, selY_ = 0;
+    double lastFrame_ = 0;
+
+    // Measurements for --log
+    std::vector<float> frameTimes_, renderTimes_;
+};

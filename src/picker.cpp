@@ -1,0 +1,809 @@
+#include "picker.h"
+#include <algorithm>
+#include <cmath>
+#include <dwmapi.h>
+#include <random>
+#include <windowsx.h>
+
+namespace {
+
+constexpr UINT_PTR kRetryTimer = 1;
+constexpr size_t kMaxScreenCopies = 300;
+
+D2D1_COLOR_F rgb(uint32_t c, float a = 1) {
+    return {((c >> 16) & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, (c & 255) / 255.0f, a};
+}
+// Colors follow the taskbar, see loadTheme().
+uint32_t cBg = 0x1C1C1C, cTile = 0x292929, cSel = 0x404040, cText = 0xFFFFFF, cDim = 0x9E9E9E, cWarn = 0xF2A56B;
+
+uint32_t mix(uint32_t a, uint32_t b, float t) {
+    auto m = [&](int s) { return uint32_t(std::lround(((a >> s) & 255) * (1 - t) + ((b >> s) & 255) * t)) << s; };
+    return m(16) | m(8) | m(0);
+}
+
+DWORD regDword(const wchar_t* key, const wchar_t* name, DWORD def) {
+    DWORD v = def, n = sizeof v;
+    return RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_DWORD, nullptr, &v, &n) == ERROR_SUCCESS ? v : def;
+}
+
+// Same base color as the taskbar: dark, light or accent color.
+void loadTheme() {
+    const wchar_t* k = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+    bool lightMode = regDword(k, L"SystemUsesLightTheme", 0) != 0;
+    cBg = lightMode ? 0xEEEEEE : 0x1C1C1C;
+    if (!lightMode && regDword(k, L"ColorPrevalence", 0)) {
+        DWORD abgr = regDword(L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", L"StartColorMenu", 0);
+        if (abgr) cBg = (abgr & 255) << 16 | (abgr & 0xFF00) | ((abgr >> 16) & 255);
+    }
+    float lum = 0.299f * ((cBg >> 16) & 255) + 0.587f * ((cBg >> 8) & 255) + 0.114f * (cBg & 255);
+    bool dark = lum < 140;
+    cText = dark ? 0xFFFFFF : 0x1A1A1A;
+    cTile = mix(cBg, cText, 0.06f);
+    cSel = mix(cBg, cText, 0.16f);
+    cDim = mix(cBg, cText, dark ? 0.57f : 0.62f);
+    cWarn = dark ? 0xF2A56B : 0xB4540A;
+}
+
+std::wstring toLower(std::wstring s) {
+    if (!s.empty()) CharLowerBuffW(s.data(), DWORD(s.size()));
+    return s;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------- Window
+
+bool Picker::create(HINSTANCE inst, const std::wstring& cacheDir, const std::wstring& screenDir, bool hardware) {
+    hardware_ = hardware;
+    loadTheme();
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof wc;
+    wc.lpfnWndProc = wndProc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = L"WallblinkWindow";
+    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+    RegisterClassExW(&wc);
+    hwnd_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"Wallblink",
+                            WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, inst, this);
+    if (!hwnd_) return false;
+
+    BOOL on = TRUE;
+    DwmSetWindowAttribute(hwnd_, DWMWA_TRANSITIONS_FORCEDISABLED, &on, sizeof on);   // appear instantly instead of fading in
+    DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &on, sizeof on);
+    int corner = 1;   // DWMWCP_DONOTROUND: the rounding is drawn by ourselves
+    DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof corner);
+
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown**>(dw_.GetAddressOf()))))
+        return false;
+    pool_.start(hwnd_, WM_THUMBS, cacheDir, screenDir);
+
+    // Prepare the window for the primary monitor right away.
+    MONITORINFO mi{};
+    mi.cbSize = sizeof mi;
+    HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    GetMonitorInfoW(mon, &mi);
+    applyLayout(computeLayout(mi, GetDpiForWindow(hwnd_)));
+    render(0);
+    return true;
+}
+
+void Picker::destroy() {
+    pool_.stop();
+    dropGfx();
+    if (hwnd_) DestroyWindow(hwnd_);
+    hwnd_ = nullptr;
+}
+
+LRESULT CALLBACK Picker::wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_NCCREATE)
+        SetWindowLongPtrW(h, GWLP_USERDATA, LONG_PTR(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams));
+    auto* p = reinterpret_cast<Picker*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (p && p->hwnd_) return p->handle(m, w, l);
+    return DefWindowProcW(h, m, w, l);
+}
+
+LRESULT Picker::handle(UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+        case WM_THUMBS: onThumbs(); return 0;
+        case WM_HOTKEY: toggle(nowMs()); return 0;
+        case WM_ACTIVATE:
+            if (LOWORD(w) == WA_INACTIVE && visible_) hide(false);   // click outside
+            return 0;
+        case WM_KEYDOWN: onKey(w); return 0;
+        case WM_CHAR: onChar(wchar_t(w)); return 0;
+        // Alt alone or Alt+key must neither beep nor open a menu.
+        case WM_SYSKEYDOWN: if (w == VK_F4) hide(true); return 0;
+        case WM_SYSKEYUP:
+        case WM_SYSCHAR: return 0;
+        case WM_MOUSEMOVE: {
+            POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+            // The first message after showing arrives without real movement.
+            if (lastMouse_.x != -1 && (p.x != lastMouse_.x || p.y != lastMouse_.y)) {
+                int h = hitTest(p);
+                bool fb = overFolderButton(p);
+                if (h != hover_ || fb != hoverFolder_) { hover_ = h; hoverFolder_ = fb; invalidate(); }
+            }
+            lastMouse_ = p;
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+            if (overFolderButton(p)) { if (onChooseFolder) onChooseFolder(); return 0; }
+            int h = hitTest(p);
+            if (h >= 0) { select(h); pick(h); }
+            return 0;
+        }
+        case WM_MOUSEWHEEL: {
+            scrollTo(scrollTarget_ - GET_WHEEL_DELTA_WPARAM(w) / float(WHEEL_DELTA) * lay_.rowH, false);
+            // Keep the selection inside the visible area (same column).
+            if (!view_.empty()) {
+                int first = int(std::ceil(scrollTarget_ / lay_.rowH - 0.01f));
+                int last = std::max(first, int((scrollTarget_ + lay_.viewH) / lay_.rowH + 0.01f) - 1);
+                int row = std::clamp(sel_ / lay_.cols, first, last);
+                sel_ = std::clamp(row * lay_.cols + sel_ % lay_.cols, 0, int(view_.size()) - 1);
+            }
+            hover_ = -1;
+            requestThumbs();
+            invalidate();
+            return 0;
+        }
+        case WM_TIMER:
+            if (w == kRetryTimer) { KillTimer(hwnd_, kRetryTimer); requestThumbs(); }
+            return 0;
+        case WM_SETTINGCHANGE:
+            if (l && !wcscmp(reinterpret_cast<const wchar_t*>(l), L"ImmersiveColorSet")) { loadTheme(); invalidate(); }
+            return 0;
+        case WM_DISPLAYCHANGE: prefetchAll(); return 0;
+        case WM_ERASEBKGND: return 1;
+        case WM_PAINT: ValidateRect(hwnd_, nullptr); invalidate(); return 0;
+        case WM_DPICHANGED: return 0;   // the size is computed when showing the window
+        case WM_CLOSE: PostQuitMessage(0); return 0;
+    }
+    if (m >= WM_APP + 10 && m < WM_APP + 100 && onMessage) { onMessage(m); return 0; }
+    return DefWindowProcW(hwnd_, m, w, l);
+}
+
+int Picker::run() {
+    MSG msg;
+    for (;;) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) return int(msg.wParam);
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (visible_ && dirty_) {
+            HANDLE h = gfx_.frameWaitable();
+            DWORD n = h ? 1 : 0;
+            DWORD r = MsgWaitForMultipleObjectsEx(n, &h, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            if ((n && r == WAIT_OBJECT_0) || r == WAIT_TIMEOUT) render(1);
+        } else {
+            MsgWaitForMultipleObjectsEx(0, nullptr, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
+    }
+}
+
+void Picker::invalidate() {
+    if (!dirty_) lastFrame_ = 0;   // animation restarts
+    dirty_ = true;
+}
+
+// ---------------------------------------------------------------- Show / hide
+
+void Picker::show(double t0) {
+    if (visible_) return;
+    prevFg_ = GetForegroundWindow();
+    wchar_t cls[64] = L"";
+    if (prevFg_) GetClassNameW(prevFg_, cls, 64);
+    bool desktop = !prevFg_ || !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd");
+    POINT cur{};
+    GetCursorPos(&cur);
+    HMONITOR mon = desktop ? MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST)
+                           : MonitorFromWindow(prevFg_, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof mi;
+    GetMonitorInfoW(mon, &mi);
+
+    // Move to the target monitor first, then Windows reports its DPI.
+    SetWindowPos(hwnd_, nullptr, mi.rcWork.left, mi.rcWork.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    Layout l = computeLayout(mi, GetDpiForWindow(hwnd_));
+    if (l.w != lay_.w || l.h != lay_.h || l.dpi != lay_.dpi) applyLayout(l);
+    SetWindowPos(hwnd_, HWND_TOPMOST, mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - l.w) / 2,
+                 mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - l.h) / 2, l.w, l.h, SWP_NOACTIVATE);
+    hover_ = -1;
+    hoverFolder_ = false;
+    lastMouse_ = {-1, -1};
+    uint64_t before = current_;
+    readCurrent();   // may have been changed outside the app
+    if (current_ != before) selectCurrent();
+    double t1 = nowMs();
+    render(0);   // finished frame before the window appears
+    double t2 = nowMs();
+    visible_ = true;
+    ShowWindow(hwnd_, SW_SHOWNORMAL);
+    SetForegroundWindow(hwnd_);
+    double t3 = nowMs();
+    dirty_ = true;
+    lastFrame_ = 0;
+    frameTimes_.clear();
+    renderTimes_.clear();
+    if (g_logOn) {
+        DwmFlush();
+        size_t ready = 0;
+        for (auto& i : view_) ready += i->bmp != nullptr;
+        logf("show: layout %.2f render %.2f showwindow %.2f composited %.2f total %.2f ms, thumbs ready %zu, fg=%d", t1 - t0,
+             t2 - t1, t3 - t2, nowMs() - t3, nowMs() - t0, ready, GetForegroundWindow() == hwnd_);
+    }
+}
+
+void Picker::hide(bool restoreFocus) {
+    if (!visible_) return;
+    visible_ = false;
+    dirty_ = false;
+    ShowWindow(hwnd_, SW_HIDE);
+    if (restoreFocus && prevFg_ && IsWindowVisible(prevFg_) && GetForegroundWindow() != prevFg_) SetForegroundWindow(prevFg_);
+
+    if (g_logOn && !frameTimes_.empty()) {
+        auto stat = [](std::vector<float> v, const char* n) {
+            std::sort(v.begin(), v.end());
+            float sum = 0;
+            for (float x : v) sum += x;
+            logf("%s: n=%zu avg %.2f p50 %.2f p99 %.2f max %.2f ms", n, v.size(), sum / v.size(), v[v.size() / 2],
+                 v[size_t(v.size() * 0.99)], v.back());
+        };
+        stat(frameTimes_, "frame interval");
+        stat(renderTimes_, "render");
+    }
+
+    // Prepare the next opening and free everything it does not need.
+    status_.clear();
+    if (!filter_.empty()) {
+        filter_.clear();
+        applyFilter(false);
+    }
+    selectCurrent();   // only confirmed choices count, a mere highlight is dropped
+    releaseThumbs(false);
+    if (gfx_) gfx_.trim();
+    HeapCompact(GetProcessHeap(), 0);
+}
+
+// ---------------------------------------------------------------- Layout
+
+Picker::Layout Picker::computeLayout(const MONITORINFO& mi, UINT dpi) {
+    Layout l;
+    l.dpi = int(dpi);
+    l.s = dpi / 96.0f;
+    auto px = [&](float v) { return int(std::lround(v * l.s)); };
+    l.tileW = px(256);
+    l.tileH = px(144);
+    l.gap = px(16);
+    l.pad = px(20);
+    l.labelH = px(26);
+    l.searchH = px(58);
+    l.rowH = l.tileH + l.labelH + px(8);
+    int mw = int((mi.rcWork.right - mi.rcWork.left) * 0.94), mh = int((mi.rcWork.bottom - mi.rcWork.top) * 0.92);
+    l.cols = std::clamp((mw - 2 * l.pad + l.gap) / (l.tileW + l.gap), 1, 4);
+    l.rows = std::clamp((mh - l.searchH - l.pad) / l.rowH, 1, 4);
+    l.w = 2 * l.pad + l.cols * l.tileW + (l.cols - 1) * l.gap;
+    l.viewH = l.rows * l.rowH;
+    l.h = l.searchH + l.pad + l.viewH;
+    return l;
+}
+
+void Picker::applyLayout(const Layout& l) {
+    bool dpiChanged = l.dpi != lay_.dpi;
+    lay_ = l;
+    SetWindowPos(hwnd_, nullptr, 0, 0, l.w, l.h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    corners_.Reset();
+    if (gfx_ && !gfx_.resize(l.w, l.h)) dropGfx();
+    if (dpiChanged) {
+        auto fmt = [&](float size, DWRITE_TEXT_ALIGNMENT a, ComPtr<IDWriteTextFormat>& f) {
+            f.Reset();
+            dw_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                  DWRITE_FONT_STRETCH_NORMAL, size * l.s, L"", &f);
+            if (!f) return;
+            f->SetTextAlignment(a);
+            f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            ComPtr<IDWriteInlineObject> dots;
+            DWRITE_TRIMMING t{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+            if (SUCCEEDED(dw_->CreateEllipsisTrimmingSign(f.Get(), &dots))) f->SetTrimming(&t, dots.Get());
+        };
+        fmt(12.5f, DWRITE_TEXT_ALIGNMENT_CENTER, fLabel_);
+        fmt(18, DWRITE_TEXT_ALIGNMENT_LEADING, fSearch_);
+        fmt(13, DWRITE_TEXT_ALIGNMENT_TRAILING, fInfo_);
+        releaseThumbs(true);
+        prefetchAll();
+    }
+    select(sel_, true);
+}
+
+D2D1_POINT_2F Picker::tilePos(int i) const {
+    return {float(lay_.pad + i % lay_.cols * (lay_.tileW + lay_.gap)), float(i / lay_.cols * lay_.rowH)};
+}
+
+float Picker::maxScroll() const {
+    int rows = (int(view_.size()) + lay_.cols - 1) / lay_.cols;
+    return float(std::max(0, rows * lay_.rowH - lay_.viewH));
+}
+
+void Picker::scrollTo(float y, bool snap) {
+    scrollTarget_ = std::clamp(y, 0.0f, maxScroll());
+    if (snap) scroll_ = scrollTarget_;
+}
+
+void Picker::select(int i, bool snap) {
+    sel_ = view_.empty() ? 0 : std::clamp(i, 0, int(view_.size()) - 1);
+    float top = float(sel_ / lay_.cols * lay_.rowH), y = std::clamp(scrollTarget_, 0.0f, maxScroll());
+    if (top < y) y = top;
+    if (top + lay_.rowH > y + lay_.viewH) y = top + lay_.rowH - lay_.viewH;
+    scrollTo(y, snap);
+    if (snap) {
+        auto p = tilePos(sel_);
+        selX_ = p.x;
+        selY_ = p.y;
+    }
+    requestThumbs();
+    invalidate();
+}
+
+bool Picker::overFolderButton(POINT p) const {
+    return p.x >= folderBtn_.left && p.x < folderBtn_.right && p.y >= folderBtn_.top && p.y < folderBtn_.bottom;
+}
+
+int Picker::hitTest(POINT p) const {
+    int top = lay_.searchH + lay_.pad / 2;
+    if (p.y < top || p.x < lay_.pad) return -1;
+    int c = (p.x - lay_.pad) / (lay_.tileW + lay_.gap), cx = (p.x - lay_.pad) % (lay_.tileW + lay_.gap);
+    int y = p.y - top + int(std::lround(scroll_));
+    if (c >= lay_.cols || cx >= lay_.tileW || y % lay_.rowH >= lay_.tileH + lay_.labelH) return -1;
+    int i = y / lay_.rowH * lay_.cols + c;
+    return i < int(view_.size()) ? i : -1;
+}
+
+// ---------------------------------------------------------------- Data
+
+void Picker::setFiles(std::vector<FileEntry> files, std::wstring folder) {
+    folder_ = std::move(folder);
+    uint64_t selKey = sel_ < int(view_.size()) ? view_[sel_]->f.key : 0;
+    std::unordered_map<uint64_t, ItemPtr> next;
+    items_.clear();
+    items_.reserve(files.size());
+    for (auto& f : files) {
+        ItemPtr it;
+        if (auto o = byKey_.find(f.key); o != byKey_.end()) {
+            it = o->second;
+        } else {
+            it = std::make_shared<Item>();
+            it->stem = f.name.substr(0, f.name.rfind(L'.'));
+            it->lower = toLower(f.name);
+            it->f = std::move(f);
+        }
+        next[it->f.key] = it;
+        items_.push_back(std::move(it));
+    }
+    byKey_ = std::move(next);
+    applyFilter(false);
+    int s = sel_;
+    for (size_t i = 0; i < view_.size(); ++i)
+        if (view_[i]->f.key == selKey) s = int(i);
+    readCurrent();
+    if (visible_) select(s, true);
+    else selectCurrent();
+    prefetchAll();
+}
+
+void Picker::applyFilter(bool resetSelection) {
+    // All words must match, in any order.
+    std::vector<std::wstring> words;
+    std::wstring f = toLower(filter_);
+    for (size_t p = 0; p < f.size();) {
+        size_t e = std::min(f.find(L' ', p), f.size());
+        if (e > p) words.push_back(f.substr(p, e - p));
+        p = e + 1;
+    }
+    view_.clear();
+    for (auto& it : items_)
+        if (std::all_of(words.begin(), words.end(), [&](auto& w) { return it->lower.find(w) != std::wstring::npos; }))
+            view_.push_back(it);
+    hover_ = -1;
+    if (resetSelection) {
+        scroll_ = scrollTarget_ = 0;
+        select(0, true);
+    }
+}
+
+void Picker::prefetchAll() {
+    std::vector<ThumbJob> jobs;
+    std::vector<uint64_t> keys;
+    for (auto& it : items_) {
+        keys.push_back(it->f.key);
+        if (it->state == State::None || it->state == State::Queued)
+            jobs.push_back({it->f.key, it->f.path, lay_.tileW, lay_.tileH});
+    }
+    screen_ = {};
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR, HDC, LPRECT r, LPARAM p) -> BOOL {
+        auto& s = *reinterpret_cast<SIZE*>(p);
+        s.cx = std::max(s.cx, r->right - r->left);
+        s.cy = std::max(s.cy, r->bottom - r->top);
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&screen_));
+    // After the thumbnails; not for very large folders, the cache would grow to several GB.
+    if (items_.size() <= kMaxScreenCopies)
+        for (auto& it : items_)
+            if (it->state != State::Broken) jobs.push_back({it->f.key, it->f.path, int(screen_.cx), int(screen_.cy), true});
+    pool_.setCold(std::move(jobs), std::move(keys));
+}
+
+void Picker::requestThumbs() {
+    for (uint64_t k : pool_.cancelHot())
+        if (auto it = byKey_.find(k); it != byKey_.end() && it->second->state == State::Queued)
+            it->second->state = State::None;
+    if (view_.empty()) return;
+
+    int first = int(std::min(scroll_, scrollTarget_)) / lay_.rowH, last = int(std::max(scroll_, scrollTarget_) + lay_.viewH) / lay_.rowH;
+    int target = int(scrollTarget_) / lay_.rowH;
+    // On long jumps load only the destination, not everything in between.
+    if (last - first > lay_.rows * 3) { first = target; last = target + lay_.rows; }
+    if (visible_) { first -= 1; last += 1; }
+    std::vector<ThumbJob> jobs;
+    for (int i = std::max(0, first * lay_.cols); i < std::min(int(view_.size()), (last + 1) * lay_.cols); ++i) {
+        auto& it = view_[i];
+        if (it->state != State::None) continue;
+        it->state = State::Queued;
+        jobs.push_back({it->f.key, it->f.path, lay_.tileW, lay_.tileH});
+    }
+    if (!jobs.empty()) pool_.setHot(std::move(jobs), 8 * lay_.s);
+}
+
+void Picker::onThumbs() {
+    for (auto& r : pool_.takeResults()) {
+        auto f = byKey_.find(r.key);
+        if (f == byKey_.end()) continue;
+        Item& it = *f->second;
+        if (r.status == ThumbResult::Broken) {
+            it.state = State::Broken;
+        } else if (r.status == ThumbResult::Busy) {
+            it.state = State::None;
+            if (++it.busyTries < 40) SetTimer(hwnd_, kRetryTimer, 400, nullptr);
+            else it.state = State::Broken;
+        } else if (r.w != lay_.tileW || r.h != lay_.tileH || !ensureGfx()) {
+            it.state = State::None;
+        } else {
+            D2D1_BITMAP_PROPERTIES1 p{};
+            p.pixelFormat = {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
+            p.dpiX = p.dpiY = 96;
+            it.bmp.Reset();
+            gfx_.dc()->CreateBitmap({UINT32(r.w), UINT32(r.h)}, r.px.data(), r.w * 4, &p, &it.bmp);
+            it.state = it.bmp ? State::Ready : State::None;
+            it.fade = visible_ ? 0.0f : 1.0f;
+        }
+    }
+    invalidate();
+    // Limit memory: drop thumbnails that are far away.
+    size_t n = 0;
+    for (auto& it : items_) n += it->bmp != nullptr;
+    if (n > size_t(lay_.cols * lay_.rows * 8)) releaseThumbs(false);
+}
+
+// all=false keeps the pictures around the current position.
+void Picker::releaseThumbs(bool all) {
+    int margin = visible_ ? lay_.rows * 2 : 0;
+    int first = (int(scrollTarget_) / lay_.rowH - margin) * lay_.cols;
+    int last = (int(scrollTarget_ + lay_.viewH - 1) / lay_.rowH + margin + 1) * lay_.cols;
+    std::unordered_map<Item*, int> pos;
+    if (!all)
+        for (int i = std::max(0, first); i < std::min(last, int(view_.size())); ++i) pos[view_[i].get()] = i;
+    for (auto& it : items_) {
+        if (pos.count(it.get())) continue;
+        it->bmp.Reset();
+        it->label.Reset();
+        if (it->state == State::Ready) it->state = State::None;
+    }
+}
+
+void Picker::setStatus(std::wstring s) {
+    status_ = std::move(s);
+    invalidate();
+}
+
+void Picker::readCurrent() {
+    wchar_t p[1024] = L"";
+    DWORD n = sizeof p;
+    current_ = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"WallPaper", RRF_RT_REG_SZ, nullptr, p, &n) != ERROR_SUCCESS) return;
+    for (auto& it : items_)
+        if (!_wcsicmp(it->f.path.c_str(), p)) { current_ = it->f.key; return; }
+    // Prepared copy: the file name starts with the key of the original.
+    const wchar_t* name = wcsrchr(p, L'\\');
+    wchar_t* end = nullptr;
+    uint64_t key = name ? wcstoull(name + 1, &end, 16) : 0;
+    if (name && end == name + 17 && *end == L'_' && byKey_.count(key)) current_ = key;
+}
+
+void Picker::selectCurrent() {
+    int s = 0;
+    for (size_t i = 0; i < view_.size(); ++i)
+        if (view_[i]->f.key == current_) s = int(i);
+    select(s, true);
+}
+
+void Picker::pick(int i) {
+    if (i < 0 || i >= int(view_.size())) return;
+    if (view_[i]->state == State::Broken) {
+        setStatus(tr(L"This file is not a readable picture", L"Diese Datei ist kein lesbares Bild"));
+        return;
+    }
+    std::wstring path = pool_.screenCopy(view_[i]->f.key, screen_.cx, screen_.cy);
+    if (path.empty()) path = view_[i]->f.path;
+    current_ = view_[i]->f.key;
+    hide(true);
+    if (onPick) onPick(path);
+}
+
+void Picker::pickRandom() {
+    std::vector<int> ok;
+    for (int i = 0; i < int(view_.size()); ++i)
+        if (view_[i]->state != State::Broken && (i != sel_ || view_.size() == 1)) ok.push_back(i);
+    if (ok.empty()) return;
+    static std::mt19937 rng{std::random_device{}()};
+    int i = ok[std::uniform_int_distribution<size_t>(0, ok.size() - 1)(rng)];
+    select(i);
+    pick(i);
+}
+
+// ---------------------------------------------------------------- Input
+
+void Picker::onKey(WPARAM vk) {
+    int page = lay_.rows * lay_.cols, n = int(view_.size());
+    if (!status_.empty()) { status_.clear(); invalidate(); }
+    switch (vk) {
+        case VK_ESCAPE: hide(true); break;
+        case VK_RETURN: pick(sel_); break;
+        case VK_LEFT: select(sel_ - 1); break;
+        case VK_RIGHT: select(sel_ + 1); break;
+        case VK_UP: if (sel_ >= lay_.cols) select(sel_ - lay_.cols); break;
+        case VK_DOWN: if (sel_ / lay_.cols < (n - 1) / lay_.cols) select(sel_ + lay_.cols); break;
+        case VK_PRIOR: select(sel_ - page); break;
+        case VK_NEXT: select(sel_ + page); break;
+        case VK_HOME: select(0); break;
+        case VK_END: select(n - 1); break;
+        case 'O':
+            if (GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 && onChooseFolder) onChooseFolder();
+            break;
+        case 'R':
+            if (GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 && filter_.empty()) pickRandom();
+            break;
+    }
+}
+
+void Picker::onChar(wchar_t c) {
+    if (c == 0x7F) {   // Ctrl+Backspace: delete the last word
+        while (!filter_.empty() && filter_.back() == L' ') filter_.pop_back();
+        while (!filter_.empty() && filter_.back() != L' ') filter_.pop_back();
+    } else if (c == L'\b') {
+        if (filter_.empty()) return;
+        bool low = IS_LOW_SURROGATE(filter_.back());
+        filter_.pop_back();
+        if (low && !filter_.empty()) filter_.pop_back();
+    } else if (c >= 0x20 && filter_.size() < 200 && !(c == L' ' && filter_.empty())) {
+        filter_ += c;
+    } else {
+        return;
+    }
+    status_.clear();
+    applyFilter(true);
+}
+
+void Picker::setHardware(bool on) {
+    hardware_ = on;
+    dropGfx();
+    requestThumbs();
+    invalidate();
+}
+
+// ---------------------------------------------------------------- Drawing
+
+bool Picker::ensureGfx() {
+    if (gfx_) return true;
+    if (!lay_.w) return false;
+    double t = nowMs();
+    if (!gfx_.create(hwnd_, lay_.w, lay_.h, hardware_) && !(hardware_ && gfx_.create(hwnd_, lay_.w, lay_.h, false))) {
+        gfx_.release();
+        return false;
+    }
+    gfx_.dc()->CreateSolidColorBrush(rgb(cText), &brush_);
+    logf("device created in %.1f ms (hardware=%d)", nowMs() - t, hardware_);
+    return true;
+}
+
+void Picker::buildCorners() {
+    ComPtr<ID2D1GeometrySink> s;
+    if (FAILED(gfx_.factory()->CreatePathGeometry(&corners_)) || FAILED(corners_->Open(&s))) return;
+    float w = float(lay_.w), h = float(lay_.h), r = 12 * lay_.s;
+    auto wedge = [&](D2D1_POINT_2F corner, D2D1_POINT_2F a, D2D1_POINT_2F b) {
+        s->BeginFigure(corner, D2D1_FIGURE_BEGIN_FILLED);
+        s->AddLine(a);
+        s->AddArc({b, {r, r}, 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL});
+        s->EndFigure(D2D1_FIGURE_END_CLOSED);
+    };
+    wedge({0, 0}, {0, r}, {r, 0});
+    wedge({w, 0}, {w - r, 0}, {w, r});
+    wedge({w, h}, {w, h - r}, {w - r, h});
+    wedge({0, h}, {r, h}, {0, h - r});
+    s->Close();
+}
+
+void Picker::dropGfx() {
+    for (auto& it : items_) {
+        it->bmp.Reset();
+        if (it->state == State::Ready) it->state = State::None;
+    }
+    brush_.Reset();
+    corners_.Reset();
+    gfx_.release();
+}
+
+void Picker::render(UINT sync) {
+    double t = nowMs();
+    float dt = lastFrame_ ? float(std::min(t - lastFrame_, 50.0)) / 1000 : 1 / 165.0f;
+    if (visible_ && lastFrame_) frameTimes_.push_back(float(t - lastFrame_));
+    lastFrame_ = t;
+    dirty_ = false;
+
+    // Time-based animation, independent of the refresh rate.
+    bool anim = false;
+    auto ease = [&](float& v, float target, float speed) {
+        float d = target - v;
+        if (std::fabs(d) < 0.4f) { v = target; return; }
+        v += d * (1 - std::exp(-dt * speed));
+        anim = true;
+    };
+    ease(scroll_, scrollTarget_, 17);
+    if (!view_.empty()) {
+        auto p = tilePos(sel_);
+        ease(selX_, p.x, 26);
+        ease(selY_, p.y, 26);
+    }
+    int first = std::max(0, int(scroll_) / lay_.rowH * lay_.cols);
+    int last = std::min(int(view_.size()), (int(scroll_ + lay_.viewH) / lay_.rowH + 1) * lay_.cols);
+    for (int i = first; i < last; ++i)
+        if (view_[i]->bmp && view_[i]->fade < 1) {
+            view_[i]->fade = std::min(1.0f, view_[i]->fade + dt * 8);
+            anim = true;
+        }
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!ensureGfx()) return;
+        auto* dc = gfx_.dc();
+        dc->BeginDraw();
+        draw(dc);
+        HRESULT hr = dc->EndDraw();
+        // Keep the waitable's counter in step when drawing without waiting (while showing).
+        if (!visible_ && gfx_.frameWaitable()) WaitForSingleObject(gfx_.frameWaitable(), 0);
+        if (visible_) renderTimes_.push_back(float(nowMs() - t));
+        if (SUCCEEDED(hr) && gfx_.present(sync)) break;
+        logf("device lost, recreating");
+        dropGfx();
+        requestThumbs();
+    }
+    if (anim) dirty_ = true;
+}
+
+void Picker::draw(ID2D1DeviceContext* dc) {
+    const auto& l = lay_;
+    auto* b = brush_.Get();
+    auto color = [&](uint32_t c, float a = 1) { b->SetColor(rgb(c, a)); return b; };
+    dc->SetTransform(D2D1::Matrix3x2F::Identity());
+    dc->Clear(rgb(cBg));
+
+    // Grid
+    float top = float(l.searchH + l.pad / 2), r = 8 * l.s;
+    float sc = std::round(scroll_);
+    // Show whole rows only, no cut-off strip of the next one.
+    dc->PushAxisAlignedClip({0, float(l.searchH), float(l.w), top + l.viewH}, D2D1_ANTIALIAS_MODE_ALIASED);
+    if (!view_.empty()) {   // selection as a plate behind picture and name, no outline
+        float o = 7 * l.s, y = top + selY_ - scroll_;
+        dc->FillRoundedRectangle({{selX_ - o, y - o, selX_ + l.tileW + o, y + l.tileH + l.labelH + l.s}, r + o / 2, r + o / 2},
+                                 color(cSel));
+    }
+    int first = std::max(0, int(sc) / l.rowH * l.cols - l.cols);
+    int last = std::min(int(view_.size()), (int(sc + l.h) / l.rowH + 1) * l.cols);
+    for (int i = first; i < last; ++i) {
+        Item& it = *view_[i];
+        auto p = tilePos(i);
+        D2D1_RECT_F rc{p.x, top + p.y - sc, p.x + l.tileW, top + p.y - sc + l.tileH};
+        if (rc.top > l.h || rc.bottom + l.labelH < l.searchH) continue;
+        if (!it.bmp || it.fade < 1) dc->FillRoundedRectangle({rc, r, r}, color(cTile));
+        if (it.bmp)
+            dc->DrawBitmap(it.bmp.Get(), rc, it.fade, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        else if (it.state == State::Broken)
+            {
+            const wchar_t* t = tr(L"Not readable", L"Nicht lesbar");
+            dc->DrawText(t, UINT32(wcslen(t)), fLabel_.Get(), rc, color(cWarn));
+        }
+        if (i == hover_ && i != sel_) dc->FillRoundedRectangle({rc, r, r}, color(0xFFFFFF, 0.10f));
+        if (it.f.key == current_) {   // check mark on the active wallpaper
+            float x = rc.right - 18 * l.s, y = rc.top + 18 * l.s;
+            dc->FillEllipse({{x, y}, 10 * l.s, 10 * l.s}, color(cText));
+            dc->DrawLine({x - 4.5f * l.s, y + 0.3f * l.s}, {x - 1.3f * l.s, y + 3.5f * l.s}, color(cBg), 2 * l.s);
+            dc->DrawLine({x - 1.8f * l.s, y + 3.6f * l.s}, {x + 4.6f * l.s, y - 3.2f * l.s}, color(cBg), 2 * l.s);
+        }
+        if (!it.label)
+            dw_->CreateTextLayout(it.stem.c_str(), UINT32(it.stem.size()), fLabel_.Get(), float(l.tileW), float(l.labelH),
+                                  &it.label);
+        if (it.label) dc->DrawTextLayout({rc.left, rc.bottom + l.s}, it.label.Get(), color(i == sel_ ? cText : cDim));
+    }
+    if (view_.empty()) {
+        std::wstring t = items_.empty()
+                             ? tr(L"No pictures in ", L"Keine Bilder in ") + folder_ +
+                                   tr(L"  \x2013  choose another folder at the top right", L"  \x2013  oben rechts einen anderen Ordner wählen")
+                             : tr(L"No match", L"Kein Treffer");
+        dc->DrawText(t.c_str(), UINT32(t.size()), fLabel_.Get(),
+                     D2D1_RECT_F{float(l.pad), float(l.searchH), float(l.w - l.pad), float(l.h)}, color(cDim));
+    }
+    if (float ms = maxScroll(); ms > 0) {
+        float track = float(l.viewH), len = std::max(30 * l.s, track * l.viewH / (ms + l.viewH));
+        float y = top + (track - len) * scroll_ / ms, x = l.w - 8 * l.s;
+        dc->FillRoundedRectangle({{x, y, x + 3 * l.s, y + len}, 1.5f * l.s, 1.5f * l.s}, color(cDim, 0.6f));
+    }
+    dc->PopAxisAlignedClip();
+
+    // Search bar
+    dc->FillRectangle({0, 0, float(l.w), float(l.searchH)}, color(cBg));
+    float cy = l.searchH / 2.0f, cx = l.pad + 8 * l.s;
+    dc->DrawEllipse({{cx, cy - l.s}, 6 * l.s, 6 * l.s}, color(cDim), 1.8f * l.s);
+    dc->DrawLine({cx + 4.4f * l.s, cy + 3.4f * l.s}, {cx + 9 * l.s, cy + 8 * l.s}, color(cDim), 1.8f * l.s);
+
+    // Button with the current folder; a click opens the folder dialog
+    std::wstring leaf = folder_.substr(folder_.find_last_of(L'\\') + 1);
+    if (leaf.empty()) leaf = folder_;
+    ComPtr<IDWriteTextLayout> ft;
+    dw_->CreateTextLayout(leaf.c_str(), UINT32(leaf.size()), fInfo_.Get(), 200 * l.s, 32 * l.s, &ft);
+    float fw = 0;
+    if (ft) {
+        ft->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        DWRITE_TEXT_METRICS m{};
+        ft->GetMetrics(&m);
+        fw = std::min(std::ceil(m.width), 200 * l.s);
+    }
+    float bh = 32 * l.s, right = float(l.w - l.pad);
+    folderBtn_ = {right - fw - 44 * l.s, cy - bh / 2, right, cy + bh / 2};
+    dc->FillRoundedRectangle({folderBtn_, 6 * l.s, 6 * l.s}, color(hoverFolder_ ? cSel : cTile));
+    float ix = folderBtn_.left + 12 * l.s, iy = cy - 6 * l.s;
+    dc->FillRoundedRectangle({{ix, iy, ix + 7 * l.s, iy + 6 * l.s}, 1.5f * l.s, 1.5f * l.s}, color(cText));
+    dc->FillRoundedRectangle({{ix, iy + 2 * l.s, ix + 15 * l.s, iy + 12 * l.s}, 1.5f * l.s, 1.5f * l.s}, color(cText));
+    if (ft) dc->DrawTextLayout({ix + 22 * l.s, folderBtn_.top}, ft.Get(), color(cText));
+    right = folderBtn_.left - 16 * l.s;
+
+    float tx = l.pad + 30 * l.s, infoW = std::min(230 * l.s, l.w * 0.25f);
+    D2D1_RECT_F box{tx, 0, std::max(tx, right - infoW), float(l.searchH)};
+    float caret = tx;
+    if (filter_.empty()) {
+        const wchar_t* hint = tr(L"Search", L"Suchen");
+        dc->DrawText(hint, UINT32(wcslen(hint)), fSearch_.Get(), {box.left + 4 * l.s, box.top, box.right, box.bottom}, color(cDim, 0.8f));
+    } else {
+        ComPtr<IDWriteTextLayout> t;
+        dw_->CreateTextLayout(filter_.c_str(), UINT32(filter_.size()), fSearch_.Get(), box.right - box.left, float(l.searchH), &t);
+        if (t) {
+            DWRITE_TEXT_METRICS m{};
+            t->GetMetrics(&m);
+            dc->DrawTextLayout({box.left, 0}, t.Get(), color(cText));
+            caret += std::min(m.widthIncludingTrailingWhitespace, box.right - box.left) + l.s;
+        }
+    }
+    dc->FillRectangle({caret, cy - 11 * l.s, caret + 1.5f * l.s, cy + 11 * l.s}, color(cText));
+
+    if (!status_.empty())
+        dc->DrawText(status_.c_str(), UINT32(status_.size()), fInfo_.Get(), D2D1_RECT_F{right - infoW, 0, right, float(l.searchH)},
+                     color(cWarn));
+
+    // Punch out the window corners
+    if (!corners_) buildCorners();
+    if (corners_) {
+        dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+        dc->FillGeometry(corners_.Get(), color(0, 0));
+        dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+    }
+}
