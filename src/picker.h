@@ -161,6 +161,14 @@ private:
     double lastFrame_ = 0;
 
     // Animations; input never waits for them
+    // The mouse is a lamp behind the pictures: borders near it light up, weaker with distance.
+    ComPtr<ID2D1RadialGradientBrush> light_;
+    void buildLight();
+    D2D1_POINT_2F lamp_{};           // position of the lamp
+    bool lampOn_ = false;            // off while the keyboard is used
+    float lampA_ = 0;
+    bool byMouse_ = false;           // the highlight was moved by the mouse, not by a key
+
     bool animate_ = true;
     float openMs_ = 1e6f;            // time since the window opened
     float hotA_[BtnCount]{};         // background of the buttons in the top bar

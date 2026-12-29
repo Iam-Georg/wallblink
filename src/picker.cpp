@@ -143,7 +143,12 @@ LRESULT Picker::handle(UINT m, WPARAM w, LPARAM l) {
         case WM_MOUSEMOVE: {
             POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
             // The first message after showing arrives without real movement.
-            if (lastMouse_.x != -1 && (p.x != lastMouse_.x || p.y != lastMouse_.y)) updateHover(p);
+            if (lastMouse_.x != -1 && (p.x != lastMouse_.x || p.y != lastMouse_.y)) {
+                lamp_ = {float(p.x), float(p.y)};
+                lampOn_ = true;
+                updateHover(p);
+                invalidate();
+            }
             lastMouse_ = p;
             if (!tracking_) {
                 TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, hwnd_, 0};
@@ -154,7 +159,9 @@ LRESULT Picker::handle(UINT m, WPARAM w, LPARAM l) {
         case WM_MOUSELEAVE:
             tracking_ = false;
             lastMouse_ = {-2, -2};
+            lampOn_ = false;
             updateHover(lastMouse_);
+            invalidate();
             return 0;
         case WM_LBUTTONUP: {
             POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
@@ -198,7 +205,7 @@ LRESULT Picker::handle(UINT m, WPARAM w, LPARAM l) {
             if (w == kRetryTimer) { KillTimer(hwnd_, kRetryTimer); requestThumbs(); }
             return 0;
         case WM_SETTINGCHANGE:
-            if (l && !wcscmp(reinterpret_cast<const wchar_t*>(l), L"ImmersiveColorSet")) { loadTheme(); invalidate(); }
+            if (l && !wcscmp(reinterpret_cast<const wchar_t*>(l), L"ImmersiveColorSet")) { loadTheme(); light_.Reset(); invalidate(); }
             return 0;
         case WM_DISPLAYCHANGE: endPreview(); prefetchAll(); return 0;
         case WM_ERASEBKGND: return 1;
@@ -264,6 +271,8 @@ void Picker::show(double t0) {
     if (current_ != before) selectCurrent();
     animate_ = !motion || motion();
     openMs_ = 0;
+    lampOn_ = false;
+    lampA_ = 0;
     double t1 = nowMs();
     render(0);   // finished frame before the window appears
     double t2 = nowMs();
@@ -417,6 +426,7 @@ void Picker::scrollTo(float y, bool snap) {
 }
 
 void Picker::select(int i, bool snap) {
+    byMouse_ = false;
     sel_ = view_.empty() ? 0 : std::clamp(i, 0, int(view_.size()) - 1);
     float top = float(sel_ / lay_.cols * lay_.rowH), y = std::clamp(scrollTarget_, 0.0f, maxScroll());
     if (top < y) y = top;
@@ -450,6 +460,10 @@ void Picker::updateHover(POINT p) {
     bool changed = h != hover_ || b != hot_;
     hover_ = h;
     hot_ = b;
+    if (h >= 0 && h != sel_ && !previewing_) {   // the highlight follows the mouse, without scrolling
+        sel_ = h;
+        byMouse_ = true;
+    }
     Part part = overPart(p, h);
     if (changed || part != part_) invalidate();
     part_ = part;
@@ -817,7 +831,12 @@ void Picker::endPreview() {
 void Picker::onKey(WPARAM vk) {
     int page = lay_.rows * lay_.cols, n = int(view_.size());
     if (!status_.empty()) { status_.clear(); invalidate(); }
-    if (vk >= VK_PRIOR && vk <= VK_DOWN) typing_ = false;
+    if (vk >= VK_PRIOR && vk <= VK_DOWN) {
+        typing_ = false;
+        lampOn_ = false;
+        hover_ = -1;
+        part_ = NoPart;
+    }
     switch (vk) {
         case VK_ESCAPE:
             if (previewing_) endPreview();
@@ -866,6 +885,7 @@ void Picker::onChar(wchar_t c) {
         return;
     }
     typing_ = !filter_.empty();
+    lampOn_ = false;
     status_.clear();
     applyFilter(true);
 }
@@ -909,6 +929,14 @@ void Picker::buildCorners() {
     s->Close();
 }
 
+void Picker::buildLight() {
+    const D2D1_GRADIENT_STOP stops[] = {{0, rgb(cText, 0.95f)}, {0.25f, rgb(cText, 0.75f)}, {0.5f, rgb(cText, 0.42f)}, {0.75f, rgb(cText, 0.14f)}, {1, rgb(cText, 0)}};
+    ComPtr<ID2D1GradientStopCollection> c;
+    ID2D1RenderTarget* rt = gfx_.dc();
+    if (SUCCEEDED(rt->CreateGradientStopCollection(stops, UINT32(std::size(stops)), D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &c)))
+        rt->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties({0, 0}, {0, 0}, 1, 1), c.Get(), &light_);
+}
+
 void Picker::dropGfx() {
     for (auto& it : items_) {
         it->bmp.Reset();
@@ -917,6 +945,7 @@ void Picker::dropGfx() {
     brush_.Reset();
     corners_.Reset();
     icons_.reset();
+    light_.Reset();
     gfx_.release();
 }
 
@@ -935,7 +964,9 @@ void Picker::render(UINT sync) {
         v += d * (1 - std::exp(-dt * speed));
         anim = true;
     };
+    float before = scroll_;
     ease(scroll_, scrollTarget_, 17);
+    if (scroll_ != before && lampOn_ && visible_) updateHover(lastMouse_);   // another picture moved under the mouse
     // Moves v towards target; ms = time for the whole way. Without animations it is there at once.
     auto step = [&](float& v, float target, float ms) {
         if (v == target) return;
@@ -948,8 +979,9 @@ void Picker::render(UINT sync) {
     for (int i = 0; i < int(view_.size()); ++i) {
         Item& it = *view_[i];
         if (i == sel_) {
-            it.glow = 1;
-            if (selected != lastSel_) it.ring = 0;
+            if (byMouse_) step(it.glow, 1, 90);   // the lamp already lights a part of the border, fill up the rest
+            else it.glow = 1;
+            if (selected != lastSel_) it.ring = byMouse_ ? 1.0f : 0.0f;
         } else {
             step(it.glow, 0, 110);
         }
@@ -963,6 +995,7 @@ void Picker::render(UINT sync) {
     else tipA_ = 0;
     if (current_ != shownCurrent_) checkA_ = 0;
     shownCurrent_ = current_;
+    step(lampA_, lampOn_ ? 1.0f : 0.0f, 180);
     step(checkA_, 1, 260);
     step(undoA_, 1, 320);
     step(labelA_, 1, 160);
@@ -1012,6 +1045,13 @@ void Picker::draw(ID2D1DeviceContext* dc) {
         float o = (3.5f + extra) * l.s;
         dc->DrawRoundedRectangle({{rc.left - o, rc.top - o, rc.right + o, rc.bottom + o}, r + o, r + o}, brush, 3 * l.s);
     };
+    if (!light_) buildLight();
+    const float reach = 320 * l.s;
+    if (light_) {
+        light_->SetCenter(lamp_);
+        light_->SetRadiusX(reach);
+        light_->SetRadiusY(reach);
+    }
     int first = std::max(0, int(sc) / l.rowH * l.cols - l.cols);
     int last = std::min(int(view_.size()), (int(sc + l.h) / l.rowH + 1) * l.cols);
     for (int i = first; i < last; ++i) {
@@ -1031,7 +1071,13 @@ void Picker::draw(ID2D1DeviceContext* dc) {
             const wchar_t* t = tr(L"Not readable", L"Nicht lesbar");
             dc->DrawText(t, UINT32(wcslen(t)), fLabel_.Get(), rc, color(cWarn));
         }
-        if (it.hover > 0 && i != sel_) ring(rc, color(cText, 0.35f * it.hover));
+        if (light_ && lampA_ > 0 && it.glow < 1) {
+            float dx = std::max({rc.left - lamp_.x, lamp_.x - rc.right, 0.0f}), dy = std::max({rc.top - lamp_.y, lamp_.y - rc.bottom, 0.0f});
+            if (dx * dx + dy * dy < reach * reach) {
+                light_->SetOpacity(lampA_ * alpha);
+                ring(rc, light_.Get());
+            }
+        }
         if (it.glow > 0) ring(rc, color(cText, it.glow * (0.4f + 0.6f * std::min(1.0f, it.ring * 2))), 6 * (1 - spring(it.ring)));
         if (it.f.key == current_) {   // check mark on the active wallpaper
             float x = rc.right - 19 * l.s, y = rc.top + 19 * l.s, k = spring(checkA_);

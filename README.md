@@ -25,7 +25,7 @@
 - **Quiet.** Uses about 9 MB of memory in the background and no CPU time while idle.
 - **Keyboard first.** Type to filter, arrow keys to move, Enter to set.
 - **Ready right away.** Comes with 18 starter pictures in 4K until you choose your own folder.
-- **Just as good with the mouse.** Everything you need has a button, and pointing at it shows the shortcut.
+- **Just as good with the mouse.** The highlight follows the mouse, and the borders around it light up softly. Everything you need has a button, and pointing at it shows the shortcut.
 - **See it first.** Hold Space to see the highlighted picture on the full screen.
 - **Favorites and undo.** Star the pictures you like best and they come first. Ctrl+Z brings back the previous wallpaper.
 - **Smooth.** Short animations that never make you wait. They can be switched off.
