@@ -19,6 +19,9 @@ const char kDefault[] =
     "# File names below the pictures: show or hide (Ctrl+N switches)\r\n"
     "names = show\r\n"
     "\r\n"
+    "# Animations: on, off or system (as set in Windows)\r\n"
+    "animations = system\r\n"
+    "\r\n"
     "# software = little memory, leaves the graphics card alone. gpu = graphics card (about 50 MB more)\r\n"
     "renderer = software\r\n";
 
@@ -146,6 +149,12 @@ struct DirWatch {
 
 } // namespace
 
+bool motionActive(Motion m) {
+    BOOL effects = TRUE;
+    if (m == Motion::System) SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &effects, 0);
+    return m == Motion::On || (m == Motion::System && effects);
+}
+
 Config loadConfig(const std::wstring& file) {
     if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) {
         std::ofstream o(file.c_str(), std::ios::binary);
@@ -167,6 +176,7 @@ Config loadConfig(const std::wstring& file) {
         if (k == L"hotkey") c.hotkeyText = v;
         else if (k == L"folder" && !v.empty()) c.folder = v;
         else if (k == L"names") c.names = lower(v) != L"hide";
+        else if (k == L"animations") c.motion = lower(v) == L"on" ? Motion::On : lower(v) == L"off" ? Motion::Off : Motion::System;
         else if (k == L"renderer") c.gpu = lower(v) == L"gpu";
     }
     c.starter = c.folder.empty();
@@ -225,6 +235,7 @@ static bool writeValue(const std::wstring& file, const std::wstring& key, const 
 }
 
 bool writeFolder(const std::wstring& file, const std::wstring& folder) { return writeValue(file, L"folder", folder); }
+bool writeMotion(const std::wstring& file, bool on) { return writeValue(file, L"animations", on ? L"on" : L"off"); }
 bool writeNames(const std::wstring& file, bool show) { return writeValue(file, L"names", show ? L"show" : L"hide"); }
 
 bool autostartEnabled() {

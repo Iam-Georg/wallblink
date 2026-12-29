@@ -97,6 +97,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         });
     };
     std::atomic<bool> names{cfg.names};   // also read by the tray thread
+    std::atomic<Motion> motion{cfg.motion};
+    picker.motion = [&] { return motionActive(motion); };
     picker.setNames(cfg.names);
     picker.onNames = [&](bool show) {
         names = show;
@@ -146,6 +148,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         });
     };
     tray.onNames = [&] { PostMessageW(hwnd, WM_NAMES, 0, 0); };
+    tray.onMotion = [&] {
+        bool on = !motionActive(motion);
+        motion = on ? Motion::On : Motion::Off;
+        actions.post([configFile, on] { writeMotion(configFile, on); });
+    };
+    tray.motionShown = [&] { return motionActive(motion); };
     tray.namesShown = [&] { return names.load(); };
     tray.starterActive = [&] {
         std::lock_guard l(folderMutex);
@@ -194,6 +202,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             bool hk = n.hotkeyText != cfg.hotkeyText, dir = n.folder != cfg.folder, gpu = n.gpu != cfg.gpu;
             cfg = n;
             names = cfg.names;
+            motion = cfg.motion;
             picker.setNames(cfg.names);
             if (hk) registerHotkey();
             if (gpu) picker.setHardware(cfg.gpu);

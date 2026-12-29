@@ -28,6 +28,7 @@
 - **Just as good with the mouse.** Everything you need has a button, and pointing at it shows the shortcut.
 - **See it first.** Hold Space to see the highlighted picture on the full screen.
 - **Favorites and undo.** Star the pictures you like best and they come first. Ctrl+Z brings back the previous wallpaper.
+- **Smooth.** Short animations that never make you wait. They can be switched off.
 - **Fits in.** Takes its color from your taskbar.
 - **Always up to date.** New, changed and deleted pictures show up by themselves.
 - **Safe with your pictures.** Originals are only ever read, never changed or deleted.
@@ -83,6 +84,9 @@ folder = C:\Users\you\Pictures\wallpaper
 
 # File names below the pictures: show or hide (Ctrl+N switches)
 names = show
+
+# Animations: on, off or system (as set in Windows)
+animations = system
 
 # software = little memory, leaves the graphics card alone
 # gpu      = graphics card, about 50 MB more memory
@@ -140,4 +144,4 @@ Ideas and bug reports are welcome in the [issues](https://github.com/Iam-Georg/w
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The icons are from [Lucide](https://lucide.dev), see [res/licenses.txt](res/licenses.txt).

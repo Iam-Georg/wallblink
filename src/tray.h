@@ -8,8 +8,8 @@
 
 class Tray {
 public:
-    std::function<void()> onOpen, onFolder, onChooseFolder, onStarter, onNames, onQuit;
-    std::function<bool()> starterActive, namesShown;
+    std::function<void()> onOpen, onFolder, onChooseFolder, onStarter, onNames, onMotion, onQuit;
+    std::function<bool()> starterActive, namesShown, motionShown;
 
     void start(HINSTANCE inst);
     void stop();

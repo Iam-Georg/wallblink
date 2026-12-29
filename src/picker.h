@@ -1,6 +1,7 @@
 // The picker window: layout, drawing, input. Runs entirely on the UI thread.
 #pragma once
 #include "gfx.h"
+#include "icons.h"
 #include "system.h"
 #include "thumbs.h"
 #include <functional>
@@ -16,6 +17,7 @@ public:
     std::function<void()> onChooseFolder;      // Ctrl+O
     std::function<void(UINT msg)> onMessage;   // WM_APP+10 and above
     std::function<void(const std::wstring& file, std::vector<std::wstring> lines)> onSave;   // write in the background
+    std::function<bool()> motion;              // are animations wanted? Asked each time the window opens
     std::function<void(bool show)> onNames;    // file names were switched on or off
     std::wstring dataDir;                      // favorites.txt and history.txt are kept here
     std::wstring starterDir;                   // folder of the built-in pictures, shown under a friendly name
@@ -45,7 +47,11 @@ private:
         ComPtr<ID2D1Bitmap1> bmp;
         ComPtr<IDWriteTextLayout> label;
         float fade = 0;
-        float glow = 0;      // strength of the highlight border
+        // Animations, all from 0 to 1
+        float glow = 0;      // highlight border fading out after the highlight moved on
+        float ring = 1;      // highlight border springing into place
+        float hover = 0;     // mouse is over the picture
+        float pop = 1;       // star was just set
         int busyTries = 0;
         int order = 0;       // position by name
         bool fav = false;
@@ -116,12 +122,11 @@ private:
 
     Gfx gfx_;
     ComPtr<IDWriteFactory> dw_;
-    ComPtr<IDWriteTextFormat> fLabel_, fSearch_, fInfo_, fIcon_, fSmallIcon_;
+    ComPtr<IDWriteTextFormat> fLabel_, fSearch_, fInfo_;
     ComPtr<ID2D1SolidColorBrush> brush_;
     ComPtr<ID2D1PathGeometry> corners_;   // area outside the rounded window corners
-    ComPtr<ID2D1PathGeometry> star_;      // radius 1 around the origin
+    IconSet icons_;
     void buildCorners();
-    void buildStar();
     ThumbPool pool_;
 
     Layout lay_;
@@ -154,6 +159,14 @@ private:
     POINT lastMouse_{-1, -1};
     float scroll_ = 0, scrollTarget_ = 0;
     double lastFrame_ = 0;
+
+    // Animations; input never waits for them
+    bool animate_ = true;
+    float openMs_ = 1e6f;            // time since the window opened
+    float hotA_[BtnCount]{};         // background of the buttons in the top bar
+    float tipA_ = 0, checkA_ = 1, undoA_ = 1, labelA_ = 1;
+    uint64_t shownCurrent_ = 0;      // picture with the check mark in the last frame
+    const Item* lastSel_ = nullptr;  // highlighted picture in the last frame, only compared
 
     // Measurements for --log
     std::vector<float> frameTimes_, renderTimes_;

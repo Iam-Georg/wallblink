@@ -2,6 +2,10 @@
 #pragma once
 #include "system.h"
 
+// "system" follows the Windows setting "Animation effects".
+enum class Motion { System, On, Off };
+bool motionActive(Motion m);
+
 struct Config {
     std::wstring hotkeyText = L"Win+Y";
     UINT mods = MOD_WIN, vk = 'Y';
@@ -10,6 +14,7 @@ struct Config {
     bool starter = false;   // no folder chosen: `folder` is the one with the built-in pictures
     bool gpu = false;
     bool names = true;      // file names below the pictures
+    Motion motion = Motion::System;
 };
 
 // Creates the file with default values if it is missing.
@@ -20,6 +25,7 @@ bool chooseFolder(const std::wstring& file);
 // Writes the folder to the config. Empty = built-in starter pictures.
 bool writeFolder(const std::wstring& file, const std::wstring& folder);
 bool writeNames(const std::wstring& file, bool show);
+bool writeMotion(const std::wstring& file, bool on);
 
 bool autostartEnabled();
 void setAutostart(bool on);

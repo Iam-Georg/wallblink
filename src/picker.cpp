@@ -59,6 +59,10 @@ uint64_t copyKey(const std::wstring& path) {
     return end == name + 17 && *end == L'_' ? key : 0;
 }
 
+float easeOut(float t) { return 1 - (1 - t) * (1 - t) * (1 - t); }
+// Goes slightly beyond 1 and comes back, like a spring.
+float spring(float t) { t -= 1; return 1 + 2.7f * t * t * t + 1.7f * t * t; }
+
 bool ctrlDown() { return GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0; }
 
 } // namespace
@@ -258,6 +262,8 @@ void Picker::show(double t0) {
     uint64_t before = current_;
     readCurrent();   // may have been changed outside the app
     if (current_ != before) selectCurrent();
+    animate_ = !motion || motion();
+    openMs_ = 0;
     double t1 = nowMs();
     render(0);   // finished frame before the window appears
     double t2 = nowMs();
@@ -325,6 +331,7 @@ void Picker::place(int top) {
 void Picker::setNames(bool show) {
     if (show == names_) return;
     names_ = show;
+    labelA_ = 0;
     if (!lay_.w) return;   // no window yet
     int row = int(std::lround(scrollTarget_ / lay_.rowH));
     Layout l = computeLayout(mi_, UINT(lay_.dpi));
@@ -372,9 +379,9 @@ void Picker::applyLayout(const Layout& l) {
     corners_.Reset();
     if (gfx_ && !gfx_.resize(l.w, l.h)) dropGfx();
     if (dpiChanged) {
-        auto fmt = [&](float size, DWRITE_TEXT_ALIGNMENT a, ComPtr<IDWriteTextFormat>& f, const wchar_t* font = L"Segoe UI") {
+        auto fmt = [&](float size, DWRITE_TEXT_ALIGNMENT a, ComPtr<IDWriteTextFormat>& f) {
             f.Reset();
-            dw_->CreateTextFormat(font, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+            dw_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                                   DWRITE_FONT_STRETCH_NORMAL, size * l.s, L"", &f);
             if (!f) return;
             f->SetTextAlignment(a);
@@ -387,14 +394,6 @@ void Picker::applyLayout(const Layout& l) {
         fmt(12.5f, DWRITE_TEXT_ALIGNMENT_CENTER, fLabel_);
         fmt(18, DWRITE_TEXT_ALIGNMENT_LEADING, fSearch_);
         fmt(13, DWRITE_TEXT_ALIGNMENT_TRAILING, fInfo_);
-        // Icon font of Windows 11; Windows 10 has the same symbols under the older name.
-        ComPtr<IDWriteFontCollection> fonts;
-        UINT32 index = 0;
-        BOOL found = FALSE;
-        if (SUCCEEDED(dw_->GetSystemFontCollection(&fonts))) fonts->FindFamilyName(L"Segoe Fluent Icons", &index, &found);
-        const wchar_t* icons = found ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets";
-        fmt(16, DWRITE_TEXT_ALIGNMENT_CENTER, fIcon_, icons);
-        fmt(13, DWRITE_TEXT_ALIGNMENT_CENTER, fSmallIcon_, icons);
         releaseThumbs(true);
         prefetchAll();
     }
@@ -517,6 +516,7 @@ void Picker::toggleFavorite(int i) {
     Item& it = *view_[i];
     it.fav = !it.fav;
     std::wstring path = toLower(it.f.path);
+    it.pop = 0;
     if (it.fav) favs_.insert(path);
     else favs_.erase(path);
     resort_ = true;   // the order stays as it is until the window closes, so nothing jumps away
@@ -705,6 +705,7 @@ void Picker::undo() {
     }
     setCurrent(path);
     selectCurrent();
+    undoA_ = 0;
     if (onPick) onPick(path);
 }
 
@@ -902,18 +903,6 @@ void Picker::buildCorners() {
     s->Close();
 }
 
-void Picker::buildStar() {
-    ComPtr<ID2D1GeometrySink> s;
-    if (FAILED(gfx_.factory()->CreatePathGeometry(&star_)) || FAILED(star_->Open(&s))) return;
-    s->BeginFigure({0, -1}, D2D1_FIGURE_BEGIN_FILLED);
-    for (int i = 1; i < 10; ++i) {
-        float a = float(i) * 0.62831853f, r = i % 2 ? 0.45f : 1.0f;
-        s->AddLine({r * std::sin(a), -r * std::cos(a)});
-    }
-    s->EndFigure(D2D1_FIGURE_END_CLOSED);
-    s->Close();
-}
-
 void Picker::dropGfx() {
     for (auto& it : items_) {
         it->bmp.Reset();
@@ -921,7 +910,7 @@ void Picker::dropGfx() {
     }
     brush_.Reset();
     corners_.Reset();
-    star_.Reset();
+    icons_.reset();
     gfx_.release();
 }
 
@@ -941,14 +930,39 @@ void Picker::render(UINT sync) {
         anim = true;
     };
     ease(scroll_, scrollTarget_, 17);
+    // Moves v towards target; ms = time for the whole way. Without animations it is there at once.
+    auto step = [&](float& v, float target, float ms) {
+        if (v == target) return;
+        float d = !visible_ || !animate_ ? 1 : dt * 1000 / ms;
+        v = v < target ? std::min(target, v + d) : std::max(target, v - d);
+        anim |= v != target;
+    };
     // The highlight jumps to the new picture at once and fades out quickly on the old one.
+    const Item* selected = view_.empty() ? nullptr : view_[sel_].get();
     for (int i = 0; i < int(view_.size()); ++i) {
-        float& g = view_[i]->glow;
-        if (i == sel_) g = 1;
-        else if (g > 0) {
-            g = visible_ ? std::max(0.0f, g - dt * 9) : 0;
-            anim |= g > 0;
+        Item& it = *view_[i];
+        if (i == sel_) {
+            it.glow = 1;
+            if (selected != lastSel_) it.ring = 0;
+        } else {
+            step(it.glow, 0, 110);
         }
+        step(it.ring, 1, 190);
+        step(it.hover, i == hover_ ? 1.0f : 0.0f, 90);
+        step(it.pop, 1, 260);
+    }
+    lastSel_ = selected;
+    for (int b = FolderBtn; b < BtnCount; ++b) step(hotA_[b], hot_ == b ? 1.0f : 0.0f, 100);
+    if (hot_ || part_) step(tipA_, 1, 110);
+    else tipA_ = 0;
+    if (current_ != shownCurrent_) checkA_ = 0;
+    shownCurrent_ = current_;
+    step(checkA_, 1, 260);
+    step(undoA_, 1, 320);
+    step(labelA_, 1, 160);
+    if (visible_ && openMs_ < 300) {   // last picture is in place after 224 ms
+        openMs_ += animate_ ? dt * 1000 : 300;
+        anim = true;
     }
     int first = std::max(0, int(scroll_) / lay_.rowH * lay_.cols);
     int last = std::min(int(view_.size()), (int(scroll_ + lay_.viewH) / lay_.rowH + 1) * lay_.cols);
@@ -988,8 +1002,8 @@ void Picker::draw(ID2D1DeviceContext* dc) {
     // Show whole rows only, no cut-off strip of the next one.
     dc->PushAxisAlignedClip({0, float(l.searchH), float(l.w), top + l.viewH}, D2D1_ANTIALIAS_MODE_ALIASED);
     // Border around a picture, with a small gap so that it stands out from any color
-    auto ring = [&](const D2D1_RECT_F& rc, ID2D1Brush* brush) {
-        float o = 3.5f * l.s;
+    auto ring = [&](const D2D1_RECT_F& rc, ID2D1Brush* brush, float extra = 0) {
+        float o = (3.5f + extra) * l.s;
         dc->DrawRoundedRectangle({{rc.left - o, rc.top - o, rc.right + o, rc.bottom + o}, r + o, r + o}, brush, 3 * l.s);
     };
     int first = std::max(0, int(sc) / l.rowH * l.cols - l.cols);
@@ -999,43 +1013,45 @@ void Picker::draw(ID2D1DeviceContext* dc) {
         auto p = tilePos(i);
         D2D1_RECT_F rc{p.x, top + p.y - sc, p.x + l.tileW, top + p.y - sc + l.tileH};
         if (rc.top > l.h || rc.bottom + l.labelH < l.searchH) continue;
-        if (!it.bmp || it.fade < 1) dc->FillRoundedRectangle({rc, r, r}, color(cTile));
+        // While opening, the pictures settle into place one after the other, starting at the top left.
+        float in = animate_ ? easeOut(std::clamp((openMs_ - 9 * (i % l.cols + std::max(0, i / l.cols - int(sc) / l.rowH))) / 170, 0.0f, 1.0f)) : 1;
+        float grow = 0.93f + 0.07f * in, alpha = 0.55f + 0.45f * in;
+        auto tf = D2D1::Matrix3x2F::Scale(grow, grow, {(rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2});
+        dc->SetTransform(tf);
+        if (!it.bmp || it.fade < 1) dc->FillRoundedRectangle({rc, r, r}, color(cTile, alpha));
         if (it.bmp)
-            dc->DrawBitmap(it.bmp.Get(), rc, it.fade, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+            dc->DrawBitmap(it.bmp.Get(), rc, it.fade * alpha, in < 1 ? D2D1_BITMAP_INTERPOLATION_MODE_LINEAR : D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
         else if (it.state == State::Broken) {
             const wchar_t* t = tr(L"Not readable", L"Nicht lesbar");
             dc->DrawText(t, UINT32(wcslen(t)), fLabel_.Get(), rc, color(cWarn));
         }
-        if (i == hover_ && i != sel_) ring(rc, color(cText, 0.35f));
-        if (it.glow > 0) ring(rc, color(cText, it.glow));
+        if (it.hover > 0 && i != sel_) ring(rc, color(cText, 0.35f * it.hover));
+        if (it.glow > 0) ring(rc, color(cText, it.glow * (0.4f + 0.6f * std::min(1.0f, it.ring * 2))), 6 * (1 - spring(it.ring)));
         if (it.f.key == current_) {   // check mark on the active wallpaper
-            float x = rc.right - 18 * l.s, y = rc.top + 18 * l.s;
-            dc->FillEllipse({{x, y}, 10 * l.s, 10 * l.s}, color(cText));
-            dc->DrawLine({x - 4.5f * l.s, y + 0.3f * l.s}, {x - 1.3f * l.s, y + 3.5f * l.s}, color(cBg), 2 * l.s);
-            dc->DrawLine({x - 1.8f * l.s, y + 3.6f * l.s}, {x + 4.6f * l.s, y - 3.2f * l.s}, color(cBg), 2 * l.s);
+            float x = rc.right - 19 * l.s, y = rc.top + 19 * l.s, k = spring(checkA_);
+            dc->FillEllipse({{x, y}, 11 * l.s * k, 11 * l.s * k}, color(cText));
+            icons_.draw(dc, Icon::Check, x, y, 13 * l.s * k, color(cBg), 3, false, tf);
         }
-        if (!star_) buildStar();
-        bool buttons = i == hover_ || i == sel_;
-        auto disc = [&](float x, float y, bool hot) {
-            dc->FillEllipse({{x, y}, 12 * l.s, 12 * l.s}, color(hot ? 0x505050 : 0x000000, hot ? 0.95f : 0.6f));
+        float shown = i == sel_ ? 1 : it.hover;   // the buttons
+        auto disc = [&](float x, float y, bool hot, float a) {
+            dc->FillEllipse({{x, y}, 12 * l.s, 12 * l.s}, color(hot ? 0x505050 : 0x000000, (hot ? 0.95f : 0.6f) * a));
         };
-        if (star_ && (it.fav || buttons)) {   // favorite, or the button to make it one
-            float x = rc.left + 19 * l.s, y = rc.top + 19 * l.s;
-            disc(x, y, i == hover_ && part_ == StarPart);
-            dc->SetTransform(D2D1::Matrix3x2F::Scale(7.6f * l.s, 7.6f * l.s) * D2D1::Matrix3x2F::Translation(x, y));
-            dc->FillGeometry(star_.Get(), it.fav ? color(0xFFC83D) : color(0xFFFFFF, 0.8f));
-            dc->SetTransform(D2D1::Matrix3x2F::Identity());
+        if (float a = it.fav ? 1 : shown; a > 0) {   // favorite, or the button to make it one
+            float x = rc.left + 19 * l.s, y = rc.top + 19 * l.s, k = 0.4f + 0.6f * spring(it.pop);
+            disc(x, y, i == hover_ && part_ == StarPart, a);
+            icons_.draw(dc, Icon::Star, x, y, 14 * l.s * k, it.fav ? color(0xFFC83D) : color(0xFFFFFF, 0.95f * a), 2, it.fav, tf);
         }
-        if (buttons && it.state != State::Broken) {   // preview
-            float x = rc.left + 48 * l.s, y = rc.top + 19 * l.s, h = 12 * l.s;
-            disc(x, y, i == hover_ && part_ == EyePart);
-            dc->DrawText(L"\xE7B3", 1, fSmallIcon_.Get(), {x - h, y - h, x + h, y + h}, color(0xFFFFFF, 0.9f));
+        if (shown > 0 && it.state != State::Broken) {   // preview
+            float x = rc.left + 48 * l.s, y = rc.top + 19 * l.s;
+            disc(x, y, i == hover_ && part_ == EyePart, shown);
+            icons_.draw(dc, Icon::Eye, x, y, 15 * l.s, color(0xFFFFFF, 0.95f * shown), 2, false, tf);
         }
+        dc->SetTransform(D2D1::Matrix3x2F::Identity());
         if (!names_) continue;
         if (!it.label)
             dw_->CreateTextLayout(it.stem.c_str(), UINT32(it.stem.size()), fLabel_.Get(), float(l.tileW), float(l.labelH),
                                   &it.label);
-        if (it.label) dc->DrawTextLayout({rc.left, rc.bottom + 3 * l.s}, it.label.Get(), color(i == sel_ ? cText : cDim));
+        if (it.label) dc->DrawTextLayout({rc.left, rc.bottom + 3 * l.s}, it.label.Get(), color(i == sel_ ? cText : cDim, alpha * labelA_));
     }
     if (view_.empty()) {
         std::wstring t = items_.empty() && folder_ == starterDir
@@ -1056,9 +1072,8 @@ void Picker::draw(ID2D1DeviceContext* dc) {
 
     // Search bar
     dc->FillRectangle({0, 0, float(l.w), float(l.searchH)}, color(cBg));
-    float cy = l.searchH / 2.0f, cx = l.pad + 8 * l.s;
-    dc->DrawEllipse({{cx, cy - l.s}, 6 * l.s, 6 * l.s}, color(cDim), 1.8f * l.s);
-    dc->DrawLine({cx + 4.4f * l.s, cy + 3.4f * l.s}, {cx + 9 * l.s, cy + 8 * l.s}, color(cDim), 1.8f * l.s);
+    float cy = l.searchH / 2.0f;
+    icons_.draw(dc, Icon::Search, l.pad + 10 * l.s, cy, 19 * l.s, color(cDim));
 
     // Button with the current folder; a click opens the folder dialog
     std::wstring leaf = folder_.substr(folder_.find_last_of(L'\\') + 1);
@@ -1076,10 +1091,9 @@ void Picker::draw(ID2D1DeviceContext* dc) {
     float bh = 32 * l.s, right = float(l.w - l.pad);
     auto& folderBtn = btn_[FolderBtn];
     folderBtn = {right - fw - 44 * l.s, cy - bh / 2, right, cy + bh / 2};
-    dc->FillRoundedRectangle({folderBtn, 6 * l.s, 6 * l.s}, color(hot_ == FolderBtn ? cSel : cTile));
-    float ix = folderBtn.left + 12 * l.s, iy = cy - 6 * l.s;
-    dc->FillRoundedRectangle({{ix, iy, ix + 7 * l.s, iy + 6 * l.s}, 1.5f * l.s, 1.5f * l.s}, color(cText));
-    dc->FillRoundedRectangle({{ix, iy + 2 * l.s, ix + 15 * l.s, iy + 12 * l.s}, 1.5f * l.s, 1.5f * l.s}, color(cText));
+    dc->FillRoundedRectangle({folderBtn, 6 * l.s, 6 * l.s}, color(mix(cTile, cSel, hotA_[FolderBtn])));
+    float ix = folderBtn.left + 12 * l.s;
+    icons_.draw(dc, Icon::Folder, ix + 7.5f * l.s, cy, 17 * l.s, color(cText));
     if (ft) dc->DrawTextLayout({ix + 22 * l.s, folderBtn.top}, ft.Get(), color(cText));
     right = folderBtn.left - 8 * l.s;
     for (Btn k : {NamesBtn, RandomBtn, UndoBtn}) {
@@ -1087,9 +1101,11 @@ void Picker::draw(ID2D1DeviceContext* dc) {
         if (l.cols < 2) continue;   // no room next to the search
         btn_[k] = {right - 36 * l.s, cy - bh / 2, right, cy + bh / 2};
         right -= 40 * l.s;
-        if (hot_ == k) dc->FillRoundedRectangle({btn_[k], 6 * l.s, 6 * l.s}, color(cSel));
+        if (hotA_[k] > 0) dc->FillRoundedRectangle({btn_[k], 6 * l.s, 6 * l.s}, color(cSel, hotA_[k]));
         bool on = k == NamesBtn ? names_ : k == UndoBtn ? !history_.empty() : true;
-        dc->DrawText(k == NamesBtn ? L"\xE8D2" : k == RandomBtn ? L"\xE8B1" : L"\xE7A7", 1, fIcon_.Get(), btn_[k], color(cText, on ? 0.9f : 0.35f));
+        icons_.draw(dc, k == NamesBtn ? Icon::Names : k == RandomBtn ? Icon::Shuffle : Icon::Undo, (btn_[k].left + btn_[k].right) / 2, cy,
+                    18 * l.s, color(cText, on ? 0.9f : 0.35f), 2, false, D2D1::Matrix3x2F::Identity(),
+                    k == UndoBtn ? -120 * (1 - easeOut(undoA_)) : 0);
     }
     right -= 8 * l.s;
 
@@ -1154,8 +1170,10 @@ void Picker::drawTip(ID2D1DeviceContext* dc) {
     float x = std::round(std::clamp((at.left + at.right - w) / 2, 6 * l.s, std::max(6 * l.s, l.w - w - 6 * l.s))), y = std::round(at.bottom + 7 * l.s);
     if (y + h > l.h) y = at.top - 7 * l.s - h;
     t->SetMaxWidth(w);
-    brush_->SetColor(rgb(cText));
+    float a = easeOut(tipA_);
+    y -= std::round(4 * l.s * (1 - a));   // fades in while moving down a little
+    brush_->SetColor(rgb(cText, a));
     dc->FillRoundedRectangle({{x, y, x + w, y + h}, 6 * l.s, 6 * l.s}, brush_.Get());
-    brush_->SetColor(rgb(cBg));
+    brush_->SetColor(rgb(cBg, a));
     dc->DrawTextLayout({x, y}, t.Get(), brush_.Get());
 }
