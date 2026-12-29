@@ -45,6 +45,7 @@ private:
         ComPtr<ID2D1Bitmap1> bmp;
         ComPtr<IDWriteTextLayout> label;
         float fade = 0;
+        float glow = 0;      // strength of the highlight border
         int busyTries = 0;
         int order = 0;       // position by name
         bool fav = false;
@@ -65,14 +66,20 @@ private:
     void onThumbs();
 
     Layout computeLayout(const MONITORINFO& mi, UINT dpi) const;
-    void place();   // center the window on the monitor in mi_
+    void place(int top = INT_MIN);   // center the window on the monitor in mi_, or keep this top edge
     void applyLayout(const Layout& l);
     void applyFilter(bool resetSelection);
     void select(int i, bool snap = false);
     void scrollTo(float y, bool snap);
     float maxScroll() const;
     int hitTest(POINT p) const;
-    bool overFolderButton(POINT p) const;
+    enum Btn { NoBtn, FolderBtn, NamesBtn, RandomBtn, UndoBtn, BtnCount };   // in the top bar
+    enum Part { NoPart, StarPart, EyePart };                                // on a picture
+    Btn overButton(POINT p) const;
+    Part overPart(POINT p, int viewIndex) const;
+    void click(Btn b);
+    void updateHover(POINT p);
+    void drawTip(ID2D1DeviceContext* dc);
     void readCurrent();     // read the active wallpaper from Windows
     void selectCurrent();   // move the highlight to the active wallpaper
     void pick(int viewIndex);
@@ -80,7 +87,6 @@ private:
     void undo();
     void setCurrent(const std::wstring& path);   // which of our pictures is this wallpaper?
 
-    bool overStar(POINT p, int viewIndex) const;
     void toggleFavorite(int viewIndex);
     void sortItems();   // favorites first, then by name
 
@@ -110,7 +116,7 @@ private:
 
     Gfx gfx_;
     ComPtr<IDWriteFactory> dw_;
-    ComPtr<IDWriteTextFormat> fLabel_, fSearch_, fInfo_;
+    ComPtr<IDWriteTextFormat> fLabel_, fSearch_, fInfo_, fIcon_, fSmallIcon_;
     ComPtr<ID2D1SolidColorBrush> brush_;
     ComPtr<ID2D1PathGeometry> corners_;   // area outside the rounded window corners
     ComPtr<ID2D1PathGeometry> star_;      // radius 1 around the origin
@@ -141,11 +147,12 @@ private:
     uint64_t inUse_ = 0;     // key of the prepared copy that Windows currently uses, from any folder
     uint64_t current_ = 0;   // key of the active wallpaper, 0 = not in this folder
     int sel_ = 0, hover_ = -1;
-    bool hoverFolder_ = false;
-    D2D1_RECT_F folderBtn_{};   // folder button at the right of the search bar
+    Btn hot_ = NoBtn;        // under the mouse
+    Part part_ = NoPart;
+    bool tracking_ = false;  // Windows reports when the mouse leaves the window
+    D2D1_RECT_F btn_[BtnCount]{};
     POINT lastMouse_{-1, -1};
     float scroll_ = 0, scrollTarget_ = 0;
-    float selX_ = 0, selY_ = 0;
     double lastFrame_ = 0;
 
     // Measurements for --log

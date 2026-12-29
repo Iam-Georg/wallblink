@@ -139,20 +139,29 @@ LRESULT Picker::handle(UINT m, WPARAM w, LPARAM l) {
         case WM_MOUSEMOVE: {
             POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
             // The first message after showing arrives without real movement.
-            if (lastMouse_.x != -1 && (p.x != lastMouse_.x || p.y != lastMouse_.y)) {
-                int h = hitTest(p);
-                bool fb = overFolderButton(p);
-                if (h != hover_ || fb != hoverFolder_) { hover_ = h; hoverFolder_ = fb; invalidate(); }
-            }
+            if (lastMouse_.x != -1 && (p.x != lastMouse_.x || p.y != lastMouse_.y)) updateHover(p);
             lastMouse_ = p;
+            if (!tracking_) {
+                TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, hwnd_, 0};
+                tracking_ = TrackMouseEvent(&t) != 0;
+            }
             return 0;
         }
+        case WM_MOUSELEAVE:
+            tracking_ = false;
+            lastMouse_ = {-2, -2};
+            updateHover(lastMouse_);
+            return 0;
         case WM_LBUTTONUP: {
             POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-            if (overFolderButton(p)) { if (onChooseFolder) onChooseFolder(); return 0; }
+            if (Btn b = overButton(p)) { click(b); return 0; }
             int h = hitTest(p);
-            if (h >= 0 && overStar(p, h)) { toggleFavorite(h); return 0; }
-            if (h >= 0) { select(h); pick(h); }
+            if (h < 0) return 0;
+            Part part = overPart(p, h);
+            if (part == StarPart) { toggleFavorite(h); return 0; }
+            select(h);
+            if (part == EyePart) startPreview(h);   // stays until the next click or Esc
+            else pick(h);
             return 0;
         }
         case WM_RBUTTONDOWN: {
@@ -176,6 +185,7 @@ LRESULT Picker::handle(UINT m, WPARAM w, LPARAM l) {
                 sel_ = std::clamp(row * lay_.cols + sel_ % lay_.cols, 0, int(view_.size()) - 1);
             }
             hover_ = -1;
+            part_ = NoPart;
             requestThumbs();
             invalidate();
             return 0;
@@ -241,7 +251,9 @@ void Picker::show(double t0) {
     if (l.w != lay_.w || l.h != lay_.h || l.dpi != lay_.dpi) applyLayout(l);
     place();
     hover_ = -1;
-    hoverFolder_ = false;
+    hot_ = NoBtn;
+    part_ = NoPart;
+    tracking_ = false;
     lastMouse_ = {-1, -1};
     uint64_t before = current_;
     readCurrent();   // may have been changed outside the app
@@ -304,10 +316,10 @@ void Picker::hide(bool restoreFocus) {
 
 // ---------------------------------------------------------------- Layout
 
-void Picker::place() {
+void Picker::place(int top) {
     const RECT& w = mi_.rcWork;
-    SetWindowPos(hwnd_, HWND_TOPMOST, w.left + (w.right - w.left - lay_.w) / 2, w.top + (w.bottom - w.top - lay_.h) / 2, lay_.w,
-                 lay_.h, SWP_NOACTIVATE);
+    int y = top == INT_MIN ? w.top + (w.bottom - w.top - lay_.h) / 2 : std::max(int(w.top), std::min(top, int(w.bottom) - lay_.h));
+    SetWindowPos(hwnd_, HWND_TOPMOST, w.left + (w.right - w.left - lay_.w) / 2, y, lay_.w, lay_.h, SWP_NOACTIVATE);
 }
 
 void Picker::setNames(bool show) {
@@ -318,8 +330,13 @@ void Picker::setNames(bool show) {
     Layout l = computeLayout(mi_, UINT(lay_.dpi));
     scrollTarget_ = float(row * l.rowH);   // the same row stays at the top
     applyLayout(l);
-    if (visible_) place();
-    else render(0);
+    if (visible_) {   // the top bar stays where it is, so the button does not move away from the mouse
+        RECT r{};
+        GetWindowRect(hwnd_, &r);
+        place(r.top);
+    } else {
+        render(0);
+    }
 }
 
 void Picker::toggleNames() {
@@ -355,9 +372,9 @@ void Picker::applyLayout(const Layout& l) {
     corners_.Reset();
     if (gfx_ && !gfx_.resize(l.w, l.h)) dropGfx();
     if (dpiChanged) {
-        auto fmt = [&](float size, DWRITE_TEXT_ALIGNMENT a, ComPtr<IDWriteTextFormat>& f) {
+        auto fmt = [&](float size, DWRITE_TEXT_ALIGNMENT a, ComPtr<IDWriteTextFormat>& f, const wchar_t* font = L"Segoe UI") {
             f.Reset();
-            dw_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+            dw_->CreateTextFormat(font, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                                   DWRITE_FONT_STRETCH_NORMAL, size * l.s, L"", &f);
             if (!f) return;
             f->SetTextAlignment(a);
@@ -370,6 +387,14 @@ void Picker::applyLayout(const Layout& l) {
         fmt(12.5f, DWRITE_TEXT_ALIGNMENT_CENTER, fLabel_);
         fmt(18, DWRITE_TEXT_ALIGNMENT_LEADING, fSearch_);
         fmt(13, DWRITE_TEXT_ALIGNMENT_TRAILING, fInfo_);
+        // Icon font of Windows 11; Windows 10 has the same symbols under the older name.
+        ComPtr<IDWriteFontCollection> fonts;
+        UINT32 index = 0;
+        BOOL found = FALSE;
+        if (SUCCEEDED(dw_->GetSystemFontCollection(&fonts))) fonts->FindFamilyName(L"Segoe Fluent Icons", &index, &found);
+        const wchar_t* icons = found ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets";
+        fmt(16, DWRITE_TEXT_ALIGNMENT_CENTER, fIcon_, icons);
+        fmt(13, DWRITE_TEXT_ALIGNMENT_CENTER, fSmallIcon_, icons);
         releaseThumbs(true);
         prefetchAll();
     }
@@ -396,29 +421,50 @@ void Picker::select(int i, bool snap) {
     if (top < y) y = top;
     if (top + lay_.rowH > y + lay_.viewH) y = top + lay_.rowH - lay_.viewH;
     scrollTo(y, snap);
-    if (snap) {
-        auto p = tilePos(sel_);
-        selX_ = p.x;
-        selY_ = p.y;
-    }
     requestThumbs();
     invalidate();
     if (previewing_ && !view_.empty() && view_[sel_]->f.key != previewKey_) startPreview(sel_);
 }
 
-bool Picker::overStar(POINT p, int i) const {
+// Only buttons that are drawn right now can be hit.
+Picker::Part Picker::overPart(POINT p, int i) const {
+    if (i < 0) return NoPart;
     auto t = tilePos(i);
-    float x = p.x - t.x, y = p.y - (lay_.searchH + lay_.pad / 2 + t.y - std::round(scroll_)), size = 36 * lay_.s;
-    return x >= 0 && x < size && y >= 0 && y < size;
+    float x = (p.x - t.x) / lay_.s, y = (p.y - (lay_.searchH + lay_.pad / 2 + t.y - std::round(scroll_))) / lay_.s;
+    if (x < 0 || y < 0 || y >= 36) return NoPart;
+    bool shown = i == hover_ || i == sel_;
+    if (x < 33) return shown || view_[i]->fav ? StarPart : NoPart;
+    return x < 64 && shown ? EyePart : NoPart;
 }
 
-bool Picker::overFolderButton(POINT p) const {
-    return p.x >= folderBtn_.left && p.x < folderBtn_.right && p.y >= folderBtn_.top && p.y < folderBtn_.bottom;
+Picker::Btn Picker::overButton(POINT p) const {
+    for (int b = FolderBtn; b < BtnCount; ++b)
+        if (p.x >= btn_[b].left && p.x < btn_[b].right && p.y >= btn_[b].top && p.y < btn_[b].bottom) return Btn(b);
+    return NoBtn;
+}
+
+void Picker::updateHover(POINT p) {
+    Btn b = overButton(p);
+    int h = b ? -1 : hitTest(p);
+    bool changed = h != hover_ || b != hot_;
+    hover_ = h;
+    hot_ = b;
+    Part part = overPart(p, h);
+    if (changed || part != part_) invalidate();
+    part_ = part;
+}
+
+void Picker::click(Btn b) {
+    if (!status_.empty()) { status_.clear(); invalidate(); }
+    if (b == FolderBtn && onChooseFolder) onChooseFolder();
+    if (b == NamesBtn) toggleNames();
+    if (b == RandomBtn) pickRandom(false);
+    if (b == UndoBtn) undo();
 }
 
 int Picker::hitTest(POINT p) const {
     int top = lay_.searchH + lay_.pad / 2;
-    if (p.y < top || p.x < lay_.pad) return -1;
+    if (p.y < top || p.x < lay_.pad || p.y >= top + lay_.viewH) return -1;
     int c = (p.x - lay_.pad) / (lay_.tileW + lay_.gap), cx = (p.x - lay_.pad) % (lay_.tileW + lay_.gap);
     int y = p.y - top + int(std::lround(scroll_));
     if (c >= lay_.cols || cx >= lay_.tileW || y % lay_.rowH >= lay_.tileH + lay_.labelH) return -1;
@@ -684,6 +730,9 @@ LRESULT CALLBACK Picker::previewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_ERASEBKGND: return 1;
         case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
         case WM_SETCURSOR: SetCursor(nullptr); return TRUE;
+        case WM_LBUTTONUP:
+        case WM_RBUTTONUP: if (p) p->endPreview(); return 0;
+        case WM_MOUSEWHEEL: if (p) p->select(p->sel_ + (GET_WHEEL_DELTA_WPARAM(w) < 0 ? 1 : -1)); return 0;
         case WM_PAINT: {
             PAINTSTRUCT ps;
             HDC dc = BeginPaint(h, &ps);
@@ -892,10 +941,14 @@ void Picker::render(UINT sync) {
         anim = true;
     };
     ease(scroll_, scrollTarget_, 17);
-    if (!view_.empty()) {
-        auto p = tilePos(sel_);
-        ease(selX_, p.x, 26);
-        ease(selY_, p.y, 26);
+    // The highlight jumps to the new picture at once and fades out quickly on the old one.
+    for (int i = 0; i < int(view_.size()); ++i) {
+        float& g = view_[i]->glow;
+        if (i == sel_) g = 1;
+        else if (g > 0) {
+            g = visible_ ? std::max(0.0f, g - dt * 9) : 0;
+            anim |= g > 0;
+        }
     }
     int first = std::max(0, int(scroll_) / lay_.rowH * lay_.cols);
     int last = std::min(int(view_.size()), (int(scroll_ + lay_.viewH) / lay_.rowH + 1) * lay_.cols);
@@ -934,11 +987,11 @@ void Picker::draw(ID2D1DeviceContext* dc) {
     float sc = std::round(scroll_);
     // Show whole rows only, no cut-off strip of the next one.
     dc->PushAxisAlignedClip({0, float(l.searchH), float(l.w), top + l.viewH}, D2D1_ANTIALIAS_MODE_ALIASED);
-    if (!view_.empty()) {   // selection as a plate behind picture and name, no outline
-        float o = 7 * l.s, y = top + selY_ - scroll_;
-        dc->FillRoundedRectangle({{selX_ - o, y - o, selX_ + l.tileW + o, y + l.tileH + (names_ ? l.labelH + l.s : o)}, r + o / 2, r + o / 2},
-                                 color(cSel));
-    }
+    // Border around a picture, with a small gap so that it stands out from any color
+    auto ring = [&](const D2D1_RECT_F& rc, ID2D1Brush* brush) {
+        float o = 3.5f * l.s;
+        dc->DrawRoundedRectangle({{rc.left - o, rc.top - o, rc.right + o, rc.bottom + o}, r + o, r + o}, brush, 3 * l.s);
+    };
     int first = std::max(0, int(sc) / l.rowH * l.cols - l.cols);
     int last = std::min(int(view_.size()), (int(sc + l.h) / l.rowH + 1) * l.cols);
     for (int i = first; i < last; ++i) {
@@ -953,7 +1006,8 @@ void Picker::draw(ID2D1DeviceContext* dc) {
             const wchar_t* t = tr(L"Not readable", L"Nicht lesbar");
             dc->DrawText(t, UINT32(wcslen(t)), fLabel_.Get(), rc, color(cWarn));
         }
-        if (i == hover_ && i != sel_) dc->FillRoundedRectangle({rc, r, r}, color(0xFFFFFF, 0.10f));
+        if (i == hover_ && i != sel_) ring(rc, color(cText, 0.35f));
+        if (it.glow > 0) ring(rc, color(cText, it.glow));
         if (it.f.key == current_) {   // check mark on the active wallpaper
             float x = rc.right - 18 * l.s, y = rc.top + 18 * l.s;
             dc->FillEllipse({{x, y}, 10 * l.s, 10 * l.s}, color(cText));
@@ -961,18 +1015,27 @@ void Picker::draw(ID2D1DeviceContext* dc) {
             dc->DrawLine({x - 1.8f * l.s, y + 3.6f * l.s}, {x + 4.6f * l.s, y - 3.2f * l.s}, color(cBg), 2 * l.s);
         }
         if (!star_) buildStar();
-        if (star_ && (it.fav || i == hover_)) {   // favorite, or the button to make it one
-            float x = rc.left + 18 * l.s, y = rc.top + 18 * l.s;
-            dc->FillEllipse({{x, y}, 10 * l.s, 10 * l.s}, color(0x000000, 0.6f));
-            dc->SetTransform(D2D1::Matrix3x2F::Scale(6.8f * l.s, 6.8f * l.s) * D2D1::Matrix3x2F::Translation(x, y));
-            dc->FillGeometry(star_.Get(), it.fav ? color(0xFFC83D) : color(0xFFFFFF, 0.55f));
+        bool buttons = i == hover_ || i == sel_;
+        auto disc = [&](float x, float y, bool hot) {
+            dc->FillEllipse({{x, y}, 12 * l.s, 12 * l.s}, color(hot ? 0x505050 : 0x000000, hot ? 0.95f : 0.6f));
+        };
+        if (star_ && (it.fav || buttons)) {   // favorite, or the button to make it one
+            float x = rc.left + 19 * l.s, y = rc.top + 19 * l.s;
+            disc(x, y, i == hover_ && part_ == StarPart);
+            dc->SetTransform(D2D1::Matrix3x2F::Scale(7.6f * l.s, 7.6f * l.s) * D2D1::Matrix3x2F::Translation(x, y));
+            dc->FillGeometry(star_.Get(), it.fav ? color(0xFFC83D) : color(0xFFFFFF, 0.8f));
             dc->SetTransform(D2D1::Matrix3x2F::Identity());
+        }
+        if (buttons && it.state != State::Broken) {   // preview
+            float x = rc.left + 48 * l.s, y = rc.top + 19 * l.s, h = 12 * l.s;
+            disc(x, y, i == hover_ && part_ == EyePart);
+            dc->DrawText(L"\xE7B3", 1, fSmallIcon_.Get(), {x - h, y - h, x + h, y + h}, color(0xFFFFFF, 0.9f));
         }
         if (!names_) continue;
         if (!it.label)
             dw_->CreateTextLayout(it.stem.c_str(), UINT32(it.stem.size()), fLabel_.Get(), float(l.tileW), float(l.labelH),
                                   &it.label);
-        if (it.label) dc->DrawTextLayout({rc.left, rc.bottom + l.s}, it.label.Get(), color(i == sel_ ? cText : cDim));
+        if (it.label) dc->DrawTextLayout({rc.left, rc.bottom + 3 * l.s}, it.label.Get(), color(i == sel_ ? cText : cDim));
     }
     if (view_.empty()) {
         std::wstring t = items_.empty() && folder_ == starterDir
@@ -1011,13 +1074,24 @@ void Picker::draw(ID2D1DeviceContext* dc) {
         fw = std::min(std::ceil(m.width), 200 * l.s);
     }
     float bh = 32 * l.s, right = float(l.w - l.pad);
-    folderBtn_ = {right - fw - 44 * l.s, cy - bh / 2, right, cy + bh / 2};
-    dc->FillRoundedRectangle({folderBtn_, 6 * l.s, 6 * l.s}, color(hoverFolder_ ? cSel : cTile));
-    float ix = folderBtn_.left + 12 * l.s, iy = cy - 6 * l.s;
+    auto& folderBtn = btn_[FolderBtn];
+    folderBtn = {right - fw - 44 * l.s, cy - bh / 2, right, cy + bh / 2};
+    dc->FillRoundedRectangle({folderBtn, 6 * l.s, 6 * l.s}, color(hot_ == FolderBtn ? cSel : cTile));
+    float ix = folderBtn.left + 12 * l.s, iy = cy - 6 * l.s;
     dc->FillRoundedRectangle({{ix, iy, ix + 7 * l.s, iy + 6 * l.s}, 1.5f * l.s, 1.5f * l.s}, color(cText));
     dc->FillRoundedRectangle({{ix, iy + 2 * l.s, ix + 15 * l.s, iy + 12 * l.s}, 1.5f * l.s, 1.5f * l.s}, color(cText));
-    if (ft) dc->DrawTextLayout({ix + 22 * l.s, folderBtn_.top}, ft.Get(), color(cText));
-    right = folderBtn_.left - 16 * l.s;
+    if (ft) dc->DrawTextLayout({ix + 22 * l.s, folderBtn.top}, ft.Get(), color(cText));
+    right = folderBtn.left - 8 * l.s;
+    for (Btn k : {NamesBtn, RandomBtn, UndoBtn}) {
+        btn_[k] = {};
+        if (l.cols < 2) continue;   // no room next to the search
+        btn_[k] = {right - 36 * l.s, cy - bh / 2, right, cy + bh / 2};
+        right -= 40 * l.s;
+        if (hot_ == k) dc->FillRoundedRectangle({btn_[k], 6 * l.s, 6 * l.s}, color(cSel));
+        bool on = k == NamesBtn ? names_ : k == UndoBtn ? !history_.empty() : true;
+        dc->DrawText(k == NamesBtn ? L"\xE8D2" : k == RandomBtn ? L"\xE8B1" : L"\xE7A7", 1, fIcon_.Get(), btn_[k], color(cText, on ? 0.9f : 0.35f));
+    }
+    right -= 8 * l.s;
 
     float tx = l.pad + 30 * l.s, infoW = std::min(230 * l.s, l.w * 0.25f);
     D2D1_RECT_F box{tx, 0, std::max(tx, right - infoW), float(l.searchH)};
@@ -1041,6 +1115,8 @@ void Picker::draw(ID2D1DeviceContext* dc) {
         dc->DrawText(status_.c_str(), UINT32(status_.size()), fInfo_.Get(), D2D1_RECT_F{right - infoW, 0, right, float(l.searchH)},
                      color(cWarn));
 
+    drawTip(dc);
+
     // Punch out the window corners
     if (!corners_) buildCorners();
     if (corners_) {
@@ -1048,4 +1124,38 @@ void Picker::draw(ID2D1DeviceContext* dc) {
         dc->FillGeometry(corners_.Get(), color(0, 0));
         dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     }
+}
+
+// Name and shortcut of the button under the mouse.
+void Picker::drawTip(ID2D1DeviceContext* dc) {
+    const auto& l = lay_;
+    const wchar_t* text = nullptr;
+    D2D1_RECT_F at{};
+    if (hot_) {
+        at = btn_[hot_];
+        if (hot_ == FolderBtn) text = tr(L"Choose folder   Ctrl+O", L"Ordner wählen   Strg+O");
+        if (hot_ == NamesBtn && names_) text = tr(L"Hide file names   Ctrl+N", L"Dateinamen ausblenden   Strg+N");
+        if (hot_ == NamesBtn && !names_) text = tr(L"Show file names   Ctrl+N", L"Dateinamen anzeigen   Strg+N");
+        if (hot_ == RandomBtn) text = tr(L"Random picture   Ctrl+R", L"Zufälliges Bild   Strg+R");
+        if (hot_ == UndoBtn) text = tr(L"Previous wallpaper   Ctrl+Z", L"Vorheriges Hintergrundbild   Strg+Z");
+    } else if (part_ && hover_ >= 0 && hover_ < int(view_.size())) {
+        auto p = tilePos(hover_);
+        float x = p.x + (part_ == StarPart ? 19 : 48) * l.s, y = l.searchH + l.pad / 2 + p.y - std::round(scroll_) + 19 * l.s;
+        at = {x - 12 * l.s, y - 12 * l.s, x + 12 * l.s, y + 12 * l.s};
+        if (part_ == EyePart) text = tr(L"Preview   hold Space", L"Vorschau   Leertaste halten");
+        else if (view_[hover_]->fav) text = tr(L"Remove from favorites   Ctrl+F", L"Aus Favoriten entfernen   Strg+F");
+        else text = tr(L"Add to favorites   Ctrl+F", L"Zu Favoriten hinzufügen   Strg+F");
+    }
+    ComPtr<IDWriteTextLayout> t;
+    if (!text || FAILED(dw_->CreateTextLayout(text, UINT32(wcslen(text)), fLabel_.Get(), float(l.w), 26 * l.s, &t))) return;
+    DWRITE_TEXT_METRICS m{};
+    t->GetMetrics(&m);
+    float w = std::ceil(m.width) + 20 * l.s, h = 26 * l.s;
+    float x = std::round(std::clamp((at.left + at.right - w) / 2, 6 * l.s, std::max(6 * l.s, l.w - w - 6 * l.s))), y = std::round(at.bottom + 7 * l.s);
+    if (y + h > l.h) y = at.top - 7 * l.s - h;
+    t->SetMaxWidth(w);
+    brush_->SetColor(rgb(cText));
+    dc->FillRoundedRectangle({{x, y, x + w, y + h}, 6 * l.s, 6 * l.s}, brush_.Get());
+    brush_->SetColor(rgb(cBg));
+    dc->DrawTextLayout({x, y}, t.Get(), brush_.Get());
 }

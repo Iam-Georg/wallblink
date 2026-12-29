@@ -23,8 +23,9 @@
 - **Instant.** The window is on screen about 15 ms after the hotkey.
 - **Small.** One .exe of about 1 MB, no installer, no admin rights, no runtime to install.
 - **Quiet.** Uses about 9 MB of memory in the background and no CPU time while idle.
-- **Keyboard first.** Type to filter, arrow keys to move, Enter to set. The mouse works too.
+- **Keyboard first.** Type to filter, arrow keys to move, Enter to set.
 - **Ready right away.** Comes with 18 starter pictures in 4K until you choose your own folder.
+- **Just as good with the mouse.** Everything you need has a button, and pointing at it shows the shortcut.
 - **See it first.** Hold Space to see the highlighted picture on the full screen.
 - **Favorites and undo.** Star the pictures you like best and they come first. Ctrl+Z brings back the previous wallpaper.
 - **Fits in.** Takes its color from your taskbar.
@@ -62,6 +63,11 @@ To start it with Windows, right-click the tray icon and choose **Start with Wind
 | <kbd>Esc</kbd> or click outside | Close without changing anything |
 
 A check mark shows the wallpaper that is currently set. While you type a search, Space is a normal space; press an arrow key first to use it for the preview.
+
+### With the mouse
+
+- Buttons in the top bar: previous wallpaper, random picture, show or hide the file names, choose a folder.
+- Buttons on the picture under the mouse: star (favorite) and eye (preview). The preview stays open until you click; the wheel goes through the pictures.
 
 ## Configuration
 
