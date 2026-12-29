@@ -94,6 +94,7 @@ void ThumbPool::stop() {
         stop_ = true;
         hot_.clear();
         cold_.clear();
+        preview_.clear();
     }
     cv_.notify_all();
     for (auto& t : threads_) t.join();
@@ -115,6 +116,20 @@ void ThumbPool::setHot(std::vector<ThumbJob> jobs, float cornerRadius) {
         radius_ = cornerRadius;
     }
     cv_.notify_all();
+}
+
+void ThumbPool::setPreview(ThumbJob job) {
+    {
+        std::lock_guard l(m_);
+        preview_.clear();
+        preview_.push_back(std::move(job));
+    }
+    cv_.notify_all();
+}
+
+void ThumbPool::cancelPreview() {
+    std::lock_guard l(m_);
+    preview_.clear();
 }
 
 void ThumbPool::setCold(std::vector<ThumbJob> jobs, std::vector<uint64_t> allKeys) {
@@ -160,17 +175,21 @@ void ThumbPool::run() {
         CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
         for (;;) {
             ThumbJob job;
-            bool hot = false, doPrune = false;
+            bool hot = false, preview = false, doPrune = false;
             float radius = 0;
             std::vector<uint64_t> keep;
             {
                 std::unique_lock l(m_);
                 cv_.wait(l, [&] {
-                    return stop_ || !hot_.empty() || (!cold_.empty() && coldRunning_ < kMaxCold) ||
+                    return stop_ || !preview_.empty() || !hot_.empty() || (!cold_.empty() && coldRunning_ < kMaxCold) ||
                            (prunePending_ && cold_.empty() && coldRunning_ == 0);
                 });
                 if (stop_) break;
-                if (!hot_.empty()) {
+                if (!preview_.empty()) {
+                    hot = preview = true;
+                    job = std::move(preview_.front());
+                    preview_.pop_front();
+                } else if (!hot_.empty()) {
                     hot = true;
                     job = std::move(hot_.front());
                     hot_.pop_front();
@@ -200,7 +219,11 @@ void ThumbPool::run() {
                 r.key = job.key;
                 r.w = job.w;
                 r.h = job.h;
-                if (hot) {
+                if (preview) {
+                    r.preview = true;
+                    r.status = generate(wic.Get(), job, r.px);
+                    post(std::move(r));
+                } else if (hot) {
                     if (loadCached(wic.Get(), job, r.px)) {
                         r.status = ThumbResult::Ok;
                     } else {

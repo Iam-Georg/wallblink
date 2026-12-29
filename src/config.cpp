@@ -16,6 +16,9 @@ const char kDefault[] =
     "# Folder with your pictures. Empty = built-in starter pictures\r\n"
     "folder =\r\n"
     "\r\n"
+    "# File names below the pictures: show or hide (Ctrl+N switches)\r\n"
+    "names = show\r\n"
+    "\r\n"
     "# software = little memory, leaves the graphics card alone. gpu = graphics card (about 50 MB more)\r\n"
     "renderer = software\r\n";
 
@@ -163,6 +166,7 @@ Config loadConfig(const std::wstring& file) {
         std::wstring k = lower(trim(line.substr(0, q))), v = trim(line.substr(q + 1));
         if (k == L"hotkey") c.hotkeyText = v;
         else if (k == L"folder" && !v.empty()) c.folder = v;
+        else if (k == L"names") c.names = lower(v) != L"hide";
         else if (k == L"renderer") c.gpu = lower(v) == L"gpu";
     }
     c.starter = c.folder.empty();
@@ -192,9 +196,9 @@ bool chooseFolder(const std::wstring& file) {
     return writeFolder(file, folder);
 }
 
-bool writeFolder(const std::wstring& file, const std::wstring& folder) {
-    std::string entry = folder.empty() ? "folder =" : "folder = " + narrow(folder);
-    // Replace only the folder line, keep everything else as it is.
+// Replaces only the line with this key, keeps everything else as it is.
+static bool writeValue(const std::wstring& file, const std::wstring& key, const std::wstring& value) {
+    std::string entry = narrow(value.empty() ? key + L" =" : key + L" = " + value);
     std::string s, out;
     {
         std::ifstream in(file.c_str(), std::ios::binary);
@@ -207,7 +211,7 @@ bool writeFolder(const std::wstring& file, const std::wstring& folder) {
         a = e + 1;
         if (!line.empty() && line.back() == '\r') line.pop_back();
         size_t q = line.find('=');
-        if (q != line.npos && lower(trim(widen(line.substr(0, q)))) == L"folder") {
+        if (q != line.npos && lower(trim(widen(line.substr(0, q)))) == key) {
             if (done) continue;
             line = entry;
             done = true;
@@ -219,6 +223,9 @@ bool writeFolder(const std::wstring& file, const std::wstring& folder) {
     o << out;
     return bool(o);
 }
+
+bool writeFolder(const std::wstring& file, const std::wstring& folder) { return writeValue(file, L"folder", folder); }
+bool writeNames(const std::wstring& file, bool show) { return writeValue(file, L"names", show ? L"show" : L"hide"); }
 
 bool autostartEnabled() {
     return RegGetValueW(HKEY_CURRENT_USER, kRun, kRunName, RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS;

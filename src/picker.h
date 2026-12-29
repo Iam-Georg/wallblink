@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 
 class Picker {
 public:
@@ -14,6 +15,9 @@ public:
     std::function<void(const std::wstring& path)> onPick;   // original or prepared copy
     std::function<void()> onChooseFolder;      // Ctrl+O
     std::function<void(UINT msg)> onMessage;   // WM_APP+10 and above
+    std::function<void(const std::wstring& file, std::vector<std::wstring> lines)> onSave;   // write in the background
+    std::function<void(bool show)> onNames;    // file names were switched on or off
+    std::wstring dataDir;                      // favorites.txt and history.txt are kept here
     std::wstring starterDir;                   // folder of the built-in pictures, shown under a friendly name
 
     bool create(HINSTANCE inst, const std::wstring& cacheDir, const std::wstring& screenDir, bool hardware);
@@ -26,6 +30,8 @@ public:
     void toggle(double t0) { visible_ ? hide(true) : show(t0); }
     void setStatus(std::wstring s);
     void setHardware(bool on);
+    void setNames(bool show);
+    void toggleNames();
 
     // Message loop; sleeps completely when idle.
     int run();
@@ -40,6 +46,8 @@ private:
         ComPtr<IDWriteTextLayout> label;
         float fade = 0;
         int busyTries = 0;
+        int order = 0;       // position by name
+        bool fav = false;
     };
     using ItemPtr = std::shared_ptr<Item>;
 
@@ -56,7 +64,8 @@ private:
     void onChar(wchar_t c);
     void onThumbs();
 
-    static Layout computeLayout(const MONITORINFO& mi, UINT dpi);
+    Layout computeLayout(const MONITORINFO& mi, UINT dpi) const;
+    void place();   // center the window on the monitor in mi_
     void applyLayout(const Layout& l);
     void applyFilter(bool resetSelection);
     void select(int i, bool snap = false);
@@ -67,7 +76,19 @@ private:
     void readCurrent();     // read the active wallpaper from Windows
     void selectCurrent();   // move the highlight to the active wallpaper
     void pick(int viewIndex);
-    void pickRandom();
+    void pickRandom(bool favorites);
+    void undo();
+    void setCurrent(const std::wstring& path);   // which of our pictures is this wallpaper?
+
+    bool overStar(POINT p, int viewIndex) const;
+    void toggleFavorite(int viewIndex);
+    void sortItems();   // favorites first, then by name
+
+    // Full-screen preview: a plain window that never takes the focus
+    static LRESULT CALLBACK previewProc(HWND, UINT, WPARAM, LPARAM);
+    void startPreview(int viewIndex);
+    void showPreview(ThumbResult&& r);
+    void endPreview();
 
     void requestThumbs();
     void releaseThumbs(bool all);
@@ -83,6 +104,7 @@ private:
     HWND hwnd_ = nullptr;
     HWND prevFg_ = nullptr;
     bool hardware_ = true;
+    bool names_ = true;
     bool visible_ = false;
     bool dirty_ = false;
 
@@ -91,7 +113,9 @@ private:
     ComPtr<IDWriteTextFormat> fLabel_, fSearch_, fInfo_;
     ComPtr<ID2D1SolidColorBrush> brush_;
     ComPtr<ID2D1PathGeometry> corners_;   // area outside the rounded window corners
+    ComPtr<ID2D1PathGeometry> star_;      // radius 1 around the origin
     void buildCorners();
+    void buildStar();
     ThumbPool pool_;
 
     Layout lay_;
@@ -100,6 +124,19 @@ private:
     std::vector<ItemPtr> view_;
     std::unordered_map<uint64_t, ItemPtr> byKey_;
     std::wstring filter_, status_;
+
+    std::unordered_set<std::wstring> favs_;   // paths in lower case, from all folders
+    bool resort_ = false;                     // favorites changed; sorted when the window closes
+    std::vector<std::wstring> history_;       // earlier wallpapers, newest last
+    std::wstring wallpaper_;                  // path of the active wallpaper as Windows knows it
+
+    HWND preview_ = nullptr;
+    MONITORINFO mi_{};    // monitor the window is on
+    bool previewing_ = false, previewMouse_ = false;
+    bool typing_ = false;   // the last key was part of the search, so Space is a space
+    uint64_t previewKey_ = 0;
+    double previewT0_ = 0;
+    ThumbResult shown_;
 
     uint64_t inUse_ = 0;     // key of the prepared copy that Windows currently uses, from any folder
     uint64_t current_ = 0;   // key of the active wallpaper, 0 = not in this folder

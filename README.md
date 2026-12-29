@@ -25,6 +25,8 @@
 - **Quiet.** Uses about 9 MB of memory in the background and no CPU time while idle.
 - **Keyboard first.** Type to filter, arrow keys to move, Enter to set. The mouse works too.
 - **Ready right away.** Comes with 18 starter pictures in 4K until you choose your own folder.
+- **See it first.** Hold Space to see the highlighted picture on the full screen.
+- **Favorites and undo.** Star the pictures you like best and they come first. Ctrl+Z brings back the previous wallpaper.
 - **Fits in.** Takes its color from your taskbar.
 - **Always up to date.** New, changed and deleted pictures show up by themselves.
 - **Safe with your pictures.** Originals are only ever read, never changed or deleted.
@@ -50,11 +52,16 @@ To start it with Windows, right-click the tray icon and choose **Start with Wind
 | Type | Filter by name; several words in any order |
 | <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>Page Up</kbd> <kbd>Page Down</kbd> <kbd>Home</kbd> <kbd>End</kbd> | Move the highlight |
 | <kbd>Enter</kbd> or click | Set the wallpaper and close |
+| Hold <kbd>Space</kbd> or the right mouse button | Preview on the full screen; with Space, the arrow keys go through the pictures |
+| <kbd>Ctrl</kbd>+<kbd>F</kbd> or click the star | Add to or remove from the favorites, which are listed first |
+| <kbd>Ctrl</kbd>+<kbd>Z</kbd> | Back to the previous wallpaper, up to 20 steps |
 | <kbd>Ctrl</kbd>+<kbd>R</kbd> | Random wallpaper (while the search is empty) |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> | Random favorite (while the search is empty) |
+| <kbd>Ctrl</kbd>+<kbd>N</kbd> | Show or hide the file names |
 | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Choose another folder |
 | <kbd>Esc</kbd> or click outside | Close without changing anything |
 
-A check mark shows the wallpaper that is currently set.
+A check mark shows the wallpaper that is currently set. While you type a search, Space is a normal space; press an arrow key first to use it for the preview.
 
 ## Configuration
 
@@ -67,6 +74,9 @@ hotkey = Win+Y
 # Folder with your pictures (subfolders are not included).
 # Leave it empty to use the starter pictures.
 folder = C:\Users\you\Pictures\wallpaper
+
+# File names below the pictures: show or hide (Ctrl+N switches)
+names = show
 
 # software = little memory, leaves the graphics card alone
 # gpu      = graphics card, about 50 MB more memory
@@ -83,6 +93,7 @@ Measured on one PC: Windows 11, 1920×1080 at 165 Hz, software renderer.
 | --- | --- |
 | Hotkey to visible window | 15 ms on average, 38 ms at most (20 openings) |
 | Enter to changed desktop | 47–84 ms (16 changes, pictures already prepared) |
+| Space to full-screen preview | 8.5 ms on average, 10 ms at most (34 previews, pictures already prepared) |
 | Scrolling | 165 frames per second with 2000 pictures |
 | Memory while closed | about 9 MB (private working set) |
 | CPU while idle | 0 ms in 20 s |

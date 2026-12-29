@@ -9,6 +9,7 @@ struct Config {
     std::wstring folder;
     bool starter = false;   // no folder chosen: `folder` is the one with the built-in pictures
     bool gpu = false;
+    bool names = true;      // file names below the pictures
 };
 
 // Creates the file with default values if it is missing.
@@ -18,6 +19,7 @@ Config loadConfig(const std::wstring& file);
 bool chooseFolder(const std::wstring& file);
 // Writes the folder to the config. Empty = built-in starter pictures.
 bool writeFolder(const std::wstring& file, const std::wstring& folder);
+bool writeNames(const std::wstring& file, bool show);
 
 bool autostartEnabled();
 void setAutostart(bool on);

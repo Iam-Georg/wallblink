@@ -85,7 +85,9 @@ int wmain(int argc, wchar_t** argv) {
         else if (k < 55) PostMessageW(h, WM_KEYDOWN, nav[r() % 8], 0);
         else if (k < 70) PostMessageW(h, WM_CHAR, L"s123450 \b\b\x7f"[r() % 11], 0);
         else if (k < 85) PostMessageW(h, WM_MOUSEWHEEL, MAKEWPARAM(0, short(int(r() % 5) * 120 - 240)), 0);
-        else if (k < 98) PostMessageW(h, WM_MOUSEMOVE, 0, MAKELPARAM(r() % 1100, r() % 800));
+        else if (k < 97) PostMessageW(h, WM_MOUSEMOVE, 0, MAKELPARAM(r() % 1100, r() % 800));
+        else if (k == 97) PostMessageW(h, WM_APP + 13, 0, 0);   // file names on/off
+        else if (k == 98) { PostMessageW(h, WM_KEYDOWN, VK_SPACE, 0); Sleep(r() % 60); PostMessageW(h, WM_KEYDOWN, nav[r() % 8], 0); Sleep(r() % 60); PostMessageW(h, WM_KEYUP, VK_SPACE, 0); }
         else PostMessageW(h, r() % 2 ? WM_DISPLAYCHANGE : WM_PAINT, 0, 0);
         ++events;
         // UI thread responsiveness: round trip of an empty message

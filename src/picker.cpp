@@ -9,6 +9,7 @@ namespace {
 
 constexpr UINT_PTR kRetryTimer = 1;
 constexpr size_t kMaxScreenCopies = 300;
+constexpr size_t kMaxHistory = 20;
 
 D2D1_COLOR_F rgb(uint32_t c, float a = 1) {
     return {((c >> 16) & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, (c & 255) / 255.0f, a};
@@ -49,6 +50,17 @@ std::wstring toLower(std::wstring s) {
     return s;
 }
 
+// Prepared copies are named after the key of the original: <16 hex digits>_<w>x<h>.jpg. 0 = not a copy.
+uint64_t copyKey(const std::wstring& path) {
+    const wchar_t* name = wcsrchr(path.c_str(), L'\\');
+    if (!name) return 0;
+    wchar_t* end = nullptr;
+    uint64_t key = wcstoull(name + 1, &end, 16);
+    return end == name + 17 && *end == L'_' ? key : 0;
+}
+
+bool ctrlDown() { return GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0; }
+
 } // namespace
 
 // ---------------------------------------------------------------- Window
@@ -77,19 +89,22 @@ bool Picker::create(HINSTANCE inst, const std::wstring& cacheDir, const std::wst
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                    reinterpret_cast<IUnknown**>(dw_.GetAddressOf()))))
         return false;
+    for (auto& f : readLines(dataDir + L"\\favorites.txt")) favs_.insert(toLower(f));
+    history_ = readLines(dataDir + L"\\history.txt");
     pool_.start(hwnd_, WM_THUMBS, cacheDir, screenDir);
 
     // Prepare the window for the primary monitor right away.
-    MONITORINFO mi{};
-    mi.cbSize = sizeof mi;
-    HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    GetMonitorInfoW(mon, &mi);
-    applyLayout(computeLayout(mi, GetDpiForWindow(hwnd_)));
+    mi_.cbSize = sizeof mi_;
+    GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi_);
+    applyLayout(computeLayout(mi_, GetDpiForWindow(hwnd_)));
     render(0);
     return true;
 }
 
 void Picker::destroy() {
+    endPreview();
+    if (preview_) DestroyWindow(preview_);
+    preview_ = nullptr;
     pool_.stop();
     dropGfx();
     if (hwnd_) DestroyWindow(hwnd_);
@@ -111,7 +126,11 @@ LRESULT Picker::handle(UINT m, WPARAM w, LPARAM l) {
         case WM_ACTIVATE:
             if (LOWORD(w) == WA_INACTIVE && visible_) hide(false);   // click outside
             return 0;
-        case WM_KEYDOWN: onKey(w); return 0;
+        case WM_KEYDOWN:
+            if (w != VK_SPACE) onKey(w);
+            else if (!(l & (1 << 30)) && (filter_.empty() || !typing_)) startPreview(sel_);   // not for key repeats
+            return 0;
+        case WM_KEYUP: if (w == VK_SPACE && !previewMouse_) endPreview(); return 0;
         case WM_CHAR: onChar(wchar_t(w)); return 0;
         // Alt alone or Alt+key must neither beep nor open a menu.
         case WM_SYSKEYDOWN: if (w == VK_F4) hide(true); return 0;
@@ -132,9 +151,21 @@ LRESULT Picker::handle(UINT m, WPARAM w, LPARAM l) {
             POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
             if (overFolderButton(p)) { if (onChooseFolder) onChooseFolder(); return 0; }
             int h = hitTest(p);
+            if (h >= 0 && overStar(p, h)) { toggleFavorite(h); return 0; }
             if (h >= 0) { select(h); pick(h); }
             return 0;
         }
+        case WM_RBUTTONDOWN: {
+            int h = hitTest({GET_X_LPARAM(l), GET_Y_LPARAM(l)});
+            if (h < 0) return 0;
+            select(h);
+            SetCapture(hwnd_);
+            previewMouse_ = true;
+            startPreview(h);
+            return 0;
+        }
+        case WM_RBUTTONUP: if (previewMouse_) ReleaseCapture(); return 0;
+        case WM_CAPTURECHANGED: if (previewMouse_) endPreview(); return 0;
         case WM_MOUSEWHEEL: {
             scrollTo(scrollTarget_ - GET_WHEEL_DELTA_WPARAM(w) / float(WHEEL_DELTA) * lay_.rowH, false);
             // Keep the selection inside the visible area (same column).
@@ -155,7 +186,7 @@ LRESULT Picker::handle(UINT m, WPARAM w, LPARAM l) {
         case WM_SETTINGCHANGE:
             if (l && !wcscmp(reinterpret_cast<const wchar_t*>(l), L"ImmersiveColorSet")) { loadTheme(); invalidate(); }
             return 0;
-        case WM_DISPLAYCHANGE: prefetchAll(); return 0;
+        case WM_DISPLAYCHANGE: endPreview(); prefetchAll(); return 0;
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: ValidateRect(hwnd_, nullptr); invalidate(); return 0;
         case WM_DPICHANGED: return 0;   // the size is computed when showing the window
@@ -201,16 +232,14 @@ void Picker::show(double t0) {
     GetCursorPos(&cur);
     HMONITOR mon = desktop ? MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST)
                            : MonitorFromWindow(prevFg_, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO mi{};
-    mi.cbSize = sizeof mi;
-    GetMonitorInfoW(mon, &mi);
+    GetMonitorInfoW(mon, &mi_);
+    typing_ = false;
 
     // Move to the target monitor first, then Windows reports its DPI.
-    SetWindowPos(hwnd_, nullptr, mi.rcWork.left, mi.rcWork.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-    Layout l = computeLayout(mi, GetDpiForWindow(hwnd_));
+    SetWindowPos(hwnd_, nullptr, mi_.rcWork.left, mi_.rcWork.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    Layout l = computeLayout(mi_, GetDpiForWindow(hwnd_));
     if (l.w != lay_.w || l.h != lay_.h || l.dpi != lay_.dpi) applyLayout(l);
-    SetWindowPos(hwnd_, HWND_TOPMOST, mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - l.w) / 2,
-                 mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - l.h) / 2, l.w, l.h, SWP_NOACTIVATE);
+    place();
     hover_ = -1;
     hoverFolder_ = false;
     lastMouse_ = {-1, -1};
@@ -239,6 +268,9 @@ void Picker::show(double t0) {
 
 void Picker::hide(bool restoreFocus) {
     if (!visible_) return;
+    endPreview();
+    if (preview_) DestroyWindow(preview_);
+    preview_ = nullptr;
     visible_ = false;
     dirty_ = false;
     ShowWindow(hwnd_, SW_HIDE);
@@ -258,10 +290,12 @@ void Picker::hide(bool restoreFocus) {
 
     // Prepare the next opening and free everything it does not need.
     status_.clear();
-    if (!filter_.empty()) {
+    if (resort_) sortItems();
+    if (resort_ || !filter_.empty()) {
         filter_.clear();
         applyFilter(false);
     }
+    resort_ = false;
     selectCurrent();   // only confirmed choices count, a mere highlight is dropped
     releaseThumbs(false);
     if (gfx_) gfx_.trim();
@@ -270,7 +304,30 @@ void Picker::hide(bool restoreFocus) {
 
 // ---------------------------------------------------------------- Layout
 
-Picker::Layout Picker::computeLayout(const MONITORINFO& mi, UINT dpi) {
+void Picker::place() {
+    const RECT& w = mi_.rcWork;
+    SetWindowPos(hwnd_, HWND_TOPMOST, w.left + (w.right - w.left - lay_.w) / 2, w.top + (w.bottom - w.top - lay_.h) / 2, lay_.w,
+                 lay_.h, SWP_NOACTIVATE);
+}
+
+void Picker::setNames(bool show) {
+    if (show == names_) return;
+    names_ = show;
+    if (!lay_.w) return;   // no window yet
+    int row = int(std::lround(scrollTarget_ / lay_.rowH));
+    Layout l = computeLayout(mi_, UINT(lay_.dpi));
+    scrollTarget_ = float(row * l.rowH);   // the same row stays at the top
+    applyLayout(l);
+    if (visible_) place();
+    else render(0);
+}
+
+void Picker::toggleNames() {
+    setNames(!names_);
+    if (onNames) onNames(names_);
+}
+
+Picker::Layout Picker::computeLayout(const MONITORINFO& mi, UINT dpi) const {
     Layout l;
     l.dpi = int(dpi);
     l.s = dpi / 96.0f;
@@ -279,9 +336,9 @@ Picker::Layout Picker::computeLayout(const MONITORINFO& mi, UINT dpi) {
     l.tileH = px(144);
     l.gap = px(16);
     l.pad = px(20);
-    l.labelH = px(26);
+    l.labelH = names_ ? px(26) : 0;
     l.searchH = px(58);
-    l.rowH = l.tileH + l.labelH + px(8);
+    l.rowH = l.tileH + (names_ ? l.labelH + px(8) : l.gap);
     int mw = int((mi.rcWork.right - mi.rcWork.left) * 0.94), mh = int((mi.rcWork.bottom - mi.rcWork.top) * 0.92);
     l.cols = std::clamp((mw - 2 * l.pad + l.gap) / (l.tileW + l.gap), 1, 4);
     l.rows = std::clamp((mh - l.searchH - l.pad) / l.rowH, 1, 4);
@@ -346,6 +403,13 @@ void Picker::select(int i, bool snap) {
     }
     requestThumbs();
     invalidate();
+    if (previewing_ && !view_.empty() && view_[sel_]->f.key != previewKey_) startPreview(sel_);
+}
+
+bool Picker::overStar(POINT p, int i) const {
+    auto t = tilePos(i);
+    float x = p.x - t.x, y = p.y - (lay_.searchH + lay_.pad / 2 + t.y - std::round(scroll_)), size = 36 * lay_.s;
+    return x >= 0 && x < size && y >= 0 && y < size;
 }
 
 bool Picker::overFolderButton(POINT p) const {
@@ -381,10 +445,13 @@ void Picker::setFiles(std::vector<FileEntry> files, std::wstring folder) {
             it->lower = toLower(f.name);
             it->f = std::move(f);
         }
+        it->order = int(items_.size());
+        it->fav = favs_.count(toLower(it->f.path)) != 0;
         next[it->f.key] = it;
         items_.push_back(std::move(it));
     }
     byKey_ = std::move(next);
+    sortItems();
     applyFilter(false);
     int s = sel_;
     for (size_t i = 0; i < view_.size(); ++i)
@@ -393,6 +460,24 @@ void Picker::setFiles(std::vector<FileEntry> files, std::wstring folder) {
     if (visible_ && !switched) select(s, true);
     else selectCurrent();
     prefetchAll();
+}
+
+void Picker::sortItems() {
+    std::sort(items_.begin(), items_.end(), [](auto& a, auto& b) { return a->fav != b->fav ? a->fav : a->order < b->order; });
+}
+
+void Picker::toggleFavorite(int i) {
+    if (i < 0 || i >= int(view_.size())) return;
+    Item& it = *view_[i];
+    it.fav = !it.fav;
+    std::wstring path = toLower(it.f.path);
+    if (it.fav) favs_.insert(path);
+    else favs_.erase(path);
+    resort_ = true;   // the order stays as it is until the window closes, so nothing jumps away
+    std::vector<std::wstring> lines(favs_.begin(), favs_.end());
+    std::sort(lines.begin(), lines.end());
+    if (onSave) onSave(dataDir + L"\\favorites.txt", std::move(lines));
+    invalidate();
 }
 
 void Picker::applyFilter(bool resetSelection) {
@@ -423,7 +508,11 @@ void Picker::prefetchAll() {
         if (it->state == State::None || it->state == State::Queued)
             jobs.push_back({it->f.key, it->f.path, lay_.tileW, lay_.tileH});
     }
-    if (!keys.empty() && inUse_) keys.push_back(inUse_);   // Windows still refers to this copy, even from another folder
+    if (!keys.empty()) {   // copies from other folders that Windows or the undo history still refer to
+        if (inUse_) keys.push_back(inUse_);
+        for (auto& p : history_)
+            if (uint64_t k = copyKey(p)) keys.push_back(k);
+    }
     screen_ = {};
     EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR, HDC, LPRECT r, LPARAM p) -> BOOL {
         auto& s = *reinterpret_cast<SIZE*>(p);
@@ -461,6 +550,7 @@ void Picker::requestThumbs() {
 
 void Picker::onThumbs() {
     for (auto& r : pool_.takeResults()) {
+        if (r.preview) { showPreview(std::move(r)); continue; }
         auto f = byKey_.find(r.key);
         if (f == byKey_.end()) continue;
         Item& it = *f->second;
@@ -513,17 +603,17 @@ void Picker::setStatus(std::wstring s) {
 void Picker::readCurrent() {
     wchar_t p[1024] = L"";
     DWORD n = sizeof p;
-    current_ = inUse_ = 0;
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"WallPaper", RRF_RT_REG_SZ, nullptr, p, &n) != ERROR_SUCCESS) return;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"WallPaper", RRF_RT_REG_SZ, nullptr, p, &n) != ERROR_SUCCESS) p[0] = 0;
+    setCurrent(p);
+}
+
+void Picker::setCurrent(const std::wstring& path) {
+    wallpaper_ = path;
+    current_ = 0;
+    inUse_ = copyKey(path);
+    if (byKey_.count(inUse_)) current_ = inUse_;
     for (auto& it : items_)
-        if (!_wcsicmp(it->f.path.c_str(), p)) { current_ = it->f.key; return; }
-    // Prepared copy: the file name starts with the key of the original.
-    const wchar_t* name = wcsrchr(p, L'\\');
-    wchar_t* end = nullptr;
-    uint64_t key = name ? wcstoull(name + 1, &end, 16) : 0;
-    if (!name || end != name + 17 || *end != L'_') return;
-    inUse_ = key;
-    if (byKey_.count(key)) current_ = key;
+        if (!_wcsicmp(it->f.path.c_str(), path.c_str())) current_ = it->f.key;
 }
 
 void Picker::selectCurrent() {
@@ -541,20 +631,129 @@ void Picker::pick(int i) {
     }
     std::wstring path = pool_.screenCopy(view_[i]->f.key, screen_.cx, screen_.cy);
     if (path.empty()) path = view_[i]->f.path;
-    current_ = view_[i]->f.key;
+    // Remember the old one for undo. Windows overwrites TranscodedWallpaper itself, so that one cannot be restored.
+    const wchar_t* old = wcsrchr(wallpaper_.c_str(), L'\\');
+    if (old && _wcsicmp(old + 1, L"TranscodedWallpaper") && _wcsicmp(wallpaper_.c_str(), path.c_str()) && current_ != view_[i]->f.key) {
+        history_.push_back(wallpaper_);
+        if (history_.size() > kMaxHistory) history_.erase(history_.begin());
+        if (onSave) onSave(dataDir + L"\\history.txt", history_);
+    }
+    setCurrent(path);
     hide(true);
     if (onPick) onPick(path);
 }
 
-void Picker::pickRandom() {
+// The window stays open, so several steps back are possible.
+void Picker::undo() {
+    size_t before = history_.size();
+    std::wstring path;
+    while (path.empty() && !history_.empty()) {
+        if (_wcsicmp(history_.back().c_str(), wallpaper_.c_str()) && GetFileAttributesW(history_.back().c_str()) != INVALID_FILE_ATTRIBUTES)
+            path = history_.back();
+        history_.pop_back();   // files that no longer exist are skipped
+    }
+    if (history_.size() != before && onSave) onSave(dataDir + L"\\history.txt", history_);
+    if (path.empty()) {
+        setStatus(tr(L"No earlier wallpaper", L"Kein früheres Hintergrundbild"));
+        return;
+    }
+    setCurrent(path);
+    selectCurrent();
+    if (onPick) onPick(path);
+}
+
+void Picker::pickRandom(bool favorites) {
     std::vector<int> ok;
     for (int i = 0; i < int(view_.size()); ++i)
-        if (view_[i]->state != State::Broken && (i != sel_ || view_.size() == 1)) ok.push_back(i);
-    if (ok.empty()) return;
+        if (view_[i]->state != State::Broken && view_[i]->f.key != current_ && (view_[i]->fav || !favorites)) ok.push_back(i);
+    if (ok.empty()) {
+        if (favorites) setStatus(tr(L"No other favorites (Ctrl+F)", L"Keine weiteren Favoriten (Strg+F)"));
+        return;
+    }
     static std::mt19937 rng{std::random_device{}()};
     int i = ok[std::uniform_int_distribution<size_t>(0, ok.size() - 1)(rng)];
     select(i);
     pick(i);
+}
+
+// ---------------------------------------------------------------- Preview
+
+LRESULT CALLBACK Picker::previewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    auto* p = reinterpret_cast<Picker*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    switch (m) {
+        case WM_ERASEBKGND: return 1;
+        case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+        case WM_SETCURSOR: SetCursor(nullptr); return TRUE;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(h, &ps);
+            if (p && !p->shown_.px.empty()) {
+                const auto& r = p->shown_;
+                BITMAPINFO bi{};
+                bi.bmiHeader = {sizeof(BITMAPINFOHEADER), r.w, -r.h, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
+                SetDIBitsToDevice(dc, 0, 0, DWORD(r.w), DWORD(r.h), 0, 0, 0, UINT(r.h), r.px.data(), &bi, DIB_RGB_COLORS);
+            }
+            EndPaint(h, &ps);
+            return 0;
+        }
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+void Picker::startPreview(int i) {
+    if (!visible_ || i < 0 || i >= int(view_.size())) return;
+    if (view_[i]->state == State::Broken) {
+        setStatus(tr(L"This file is not a readable picture", L"Diese Datei ist kein lesbares Bild"));
+        return;
+    }
+    previewing_ = true;
+    previewKey_ = view_[i]->f.key;
+    previewT0_ = nowMs();
+    std::wstring path = pool_.screenCopy(previewKey_, screen_.cx, screen_.cy);   // much faster to decode than a large original
+    if (path.empty()) path = view_[i]->f.path;
+    pool_.setPreview({previewKey_, path, int(mi_.rcMonitor.right - mi_.rcMonitor.left), int(mi_.rcMonitor.bottom - mi_.rcMonitor.top)});
+}
+
+void Picker::showPreview(ThumbResult&& r) {
+    int w = mi_.rcMonitor.right - mi_.rcMonitor.left, h = mi_.rcMonitor.bottom - mi_.rcMonitor.top;
+    if (!previewing_ || r.key != previewKey_ || r.status != ThumbResult::Ok || r.w != w || r.h != h) return;
+    if (!preview_) {
+        auto inst = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(hwnd_, GWLP_HINSTANCE));
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof wc;
+        wc.lpfnWndProc = previewProc;
+        wc.hInstance = inst;
+        wc.lpszClassName = L"WallblinkPreview";
+        RegisterClassExW(&wc);
+        preview_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, wc.lpszClassName, L"", WS_POPUP, mi_.rcMonitor.left,
+                                   mi_.rcMonitor.top, w, h, nullptr, nullptr, inst, nullptr);
+        if (!preview_) return;
+        SetWindowLongPtrW(preview_, GWLP_USERDATA, LONG_PTR(this));
+        BOOL on = TRUE;
+        DwmSetWindowAttribute(preview_, DWMWA_TRANSITIONS_FORCEDISABLED, &on, sizeof on);
+    }
+    shown_ = std::move(r);
+    bool first = !IsWindowVisible(preview_);
+    BOOL cloak = TRUE;
+    if (first) {   // stays invisible until the picture is painted, otherwise it could flash black
+        DwmSetWindowAttribute(preview_, DWMWA_CLOAK, &cloak, sizeof cloak);
+        SetWindowPos(preview_, HWND_TOPMOST, mi_.rcMonitor.left, mi_.rcMonitor.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+    InvalidateRect(preview_, nullptr, FALSE);
+    UpdateWindow(preview_);
+    GdiFlush();
+    cloak = FALSE;
+    if (first) DwmSetWindowAttribute(preview_, DWMWA_CLOAK, &cloak, sizeof cloak);
+    logf("preview %.1f ms", nowMs() - previewT0_);
+}
+
+void Picker::endPreview() {
+    bool mouse = std::exchange(previewMouse_, false);
+    previewing_ = false;
+    pool_.cancelPreview();
+    if (preview_) ShowWindow(preview_, SW_HIDE);
+    shown_ = {};
+    if (mouse && GetCapture() == hwnd_) ReleaseCapture();
 }
 
 // ---------------------------------------------------------------- Input
@@ -562,8 +761,12 @@ void Picker::pickRandom() {
 void Picker::onKey(WPARAM vk) {
     int page = lay_.rows * lay_.cols, n = int(view_.size());
     if (!status_.empty()) { status_.clear(); invalidate(); }
+    if (vk >= VK_PRIOR && vk <= VK_DOWN) typing_ = false;
     switch (vk) {
-        case VK_ESCAPE: hide(true); break;
+        case VK_ESCAPE:
+            if (previewing_) endPreview();
+            else hide(true);
+            break;
         case VK_RETURN: pick(sel_); break;
         case VK_LEFT: select(sel_ - 1); break;
         case VK_RIGHT: select(sel_ + 1); break;
@@ -574,15 +777,25 @@ void Picker::onKey(WPARAM vk) {
         case VK_HOME: select(0); break;
         case VK_END: select(n - 1); break;
         case 'O':
-            if (GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 && onChooseFolder) onChooseFolder();
+            if (ctrlDown() && onChooseFolder) onChooseFolder();
             break;
         case 'R':
-            if (GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_MENU) >= 0 && filter_.empty()) pickRandom();
+            if (ctrlDown() && filter_.empty()) pickRandom(GetKeyState(VK_SHIFT) < 0);
+            break;
+        case 'F':
+            if (ctrlDown()) toggleFavorite(sel_);
+            break;
+        case 'N':
+            if (ctrlDown()) toggleNames();
+            break;
+        case 'Z':
+            if (ctrlDown()) undo();
             break;
     }
 }
 
 void Picker::onChar(wchar_t c) {
+    if (c == L' ' && !typing_) return;   // this Space is the preview key
     if (c == 0x7F) {   // Ctrl+Backspace: delete the last word
         while (!filter_.empty() && filter_.back() == L' ') filter_.pop_back();
         while (!filter_.empty() && filter_.back() != L' ') filter_.pop_back();
@@ -596,6 +809,7 @@ void Picker::onChar(wchar_t c) {
     } else {
         return;
     }
+    typing_ = !filter_.empty();
     status_.clear();
     applyFilter(true);
 }
@@ -639,6 +853,18 @@ void Picker::buildCorners() {
     s->Close();
 }
 
+void Picker::buildStar() {
+    ComPtr<ID2D1GeometrySink> s;
+    if (FAILED(gfx_.factory()->CreatePathGeometry(&star_)) || FAILED(star_->Open(&s))) return;
+    s->BeginFigure({0, -1}, D2D1_FIGURE_BEGIN_FILLED);
+    for (int i = 1; i < 10; ++i) {
+        float a = float(i) * 0.62831853f, r = i % 2 ? 0.45f : 1.0f;
+        s->AddLine({r * std::sin(a), -r * std::cos(a)});
+    }
+    s->EndFigure(D2D1_FIGURE_END_CLOSED);
+    s->Close();
+}
+
 void Picker::dropGfx() {
     for (auto& it : items_) {
         it->bmp.Reset();
@@ -646,6 +872,7 @@ void Picker::dropGfx() {
     }
     brush_.Reset();
     corners_.Reset();
+    star_.Reset();
     gfx_.release();
 }
 
@@ -709,7 +936,7 @@ void Picker::draw(ID2D1DeviceContext* dc) {
     dc->PushAxisAlignedClip({0, float(l.searchH), float(l.w), top + l.viewH}, D2D1_ANTIALIAS_MODE_ALIASED);
     if (!view_.empty()) {   // selection as a plate behind picture and name, no outline
         float o = 7 * l.s, y = top + selY_ - scroll_;
-        dc->FillRoundedRectangle({{selX_ - o, y - o, selX_ + l.tileW + o, y + l.tileH + l.labelH + l.s}, r + o / 2, r + o / 2},
+        dc->FillRoundedRectangle({{selX_ - o, y - o, selX_ + l.tileW + o, y + l.tileH + (names_ ? l.labelH + l.s : o)}, r + o / 2, r + o / 2},
                                  color(cSel));
     }
     int first = std::max(0, int(sc) / l.rowH * l.cols - l.cols);
@@ -722,8 +949,7 @@ void Picker::draw(ID2D1DeviceContext* dc) {
         if (!it.bmp || it.fade < 1) dc->FillRoundedRectangle({rc, r, r}, color(cTile));
         if (it.bmp)
             dc->DrawBitmap(it.bmp.Get(), rc, it.fade, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-        else if (it.state == State::Broken)
-            {
+        else if (it.state == State::Broken) {
             const wchar_t* t = tr(L"Not readable", L"Nicht lesbar");
             dc->DrawText(t, UINT32(wcslen(t)), fLabel_.Get(), rc, color(cWarn));
         }
@@ -734,6 +960,15 @@ void Picker::draw(ID2D1DeviceContext* dc) {
             dc->DrawLine({x - 4.5f * l.s, y + 0.3f * l.s}, {x - 1.3f * l.s, y + 3.5f * l.s}, color(cBg), 2 * l.s);
             dc->DrawLine({x - 1.8f * l.s, y + 3.6f * l.s}, {x + 4.6f * l.s, y - 3.2f * l.s}, color(cBg), 2 * l.s);
         }
+        if (!star_) buildStar();
+        if (star_ && (it.fav || i == hover_)) {   // favorite, or the button to make it one
+            float x = rc.left + 18 * l.s, y = rc.top + 18 * l.s;
+            dc->FillEllipse({{x, y}, 10 * l.s, 10 * l.s}, color(0x000000, 0.6f));
+            dc->SetTransform(D2D1::Matrix3x2F::Scale(6.8f * l.s, 6.8f * l.s) * D2D1::Matrix3x2F::Translation(x, y));
+            dc->FillGeometry(star_.Get(), it.fav ? color(0xFFC83D) : color(0xFFFFFF, 0.55f));
+            dc->SetTransform(D2D1::Matrix3x2F::Identity());
+        }
+        if (!names_) continue;
         if (!it.label)
             dw_->CreateTextLayout(it.stem.c_str(), UINT32(it.stem.size()), fLabel_.Get(), float(l.tileW), float(l.labelH),
                                   &it.label);

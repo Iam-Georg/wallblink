@@ -19,6 +19,10 @@ std::vector<FileEntry> scanFolder(const std::wstring& folder);
 // Sets the picture on all monitors in "Fill" mode. May take a while -> never call on the UI thread.
 HRESULT setWallpaper(const std::wstring& path);
 
+// UTF-8 text files with one entry per line. Writing replaces the file in one step.
+std::vector<std::wstring> readLines(const std::wstring& file);
+bool writeLines(const std::wstring& file, const std::vector<std::wstring>& lines);
+
 // Runs slow shell calls one after another, away from the UI thread.
 class ActionThread {
 public:

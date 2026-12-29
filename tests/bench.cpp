@@ -3,6 +3,7 @@
 //   bench open N [gap ms]   hotkey -> window visible, N runs
 //   bench fps ms            frame rate while scrolling with the mouse wheel
 //   bench do <steps...>  key:VK  ctrl:VK  text:abc  wheel:n  click:x,y  wait:ms  shot:file.png  hotkey  vis  pos:x,y
+//                           down:VK  up:VK  cshift:VK  rdown:x,y  rup  pv (is the preview visible?)  shotp:file.png (preview)
 #include "../src/util.h"
 #include <algorithm>
 #include <cstdio>
@@ -97,9 +98,10 @@ static void stats(const char* n, std::vector<double> v) {
            v[v.size() / 2], v[size_t(v.size() * .95)], v[size_t(v.size() * .99)], v.back());
 }
 
-static void shot(const wchar_t* file) {
-    RECT r;
-    GetWindowRect(wnd(), &r);
+static HWND previewWnd() { return FindWindowW(L"WallblinkPreview", nullptr); }
+static void shot(const wchar_t* file, HWND target) {
+    RECT r{0, 0, 1, 1};
+    GetWindowRect(target, &r);
     int m = 0, w = r.right - r.left + 2 * m, h = r.bottom - r.top + 2 * m;
     HDC s = GetDC(nullptr), d = CreateCompatibleDC(s);
     BITMAPINFO bi{};
@@ -192,21 +194,28 @@ int wmain(int argc, wchar_t** argv) {
         for (int i = 2; i < argc; ++i) {
             std::wstring a = argv[i], v;
             if (auto p = a.find(L':'); p != a.npos) { v = a.substr(p + 1); a = a.substr(0, p); }
-            if (a == L"key" || a == L"ctrl" || a == L"text") guard();
+            if (a == L"key" || a == L"ctrl" || a == L"text" || a == L"down" || a == L"cshift" || a == L"rdown") guard();
             if (a == L"key") tap(WORD(wcstol(v.c_str(), nullptr, 0)));
             else if (a == L"ctrl") { key(VK_CONTROL, false); tap(WORD(wcstol(v.c_str(), nullptr, 0))); key(VK_CONTROL, true); }
             else if (a == L"text") for (wchar_t c : v) { guard(); key(0, false, c); key(0, true, c); Sleep(8); }
             else if (a == L"wheel") wheel(_wtoi(v.c_str()) * 120);
             else if (a == L"wait") Sleep(_wtoi(v.c_str()));
-            else if (a == L"shot") shot(v.c_str());
+            else if (a == L"shot") shot(v.c_str(), wnd());
+            else if (a == L"shotp") shot(v.c_str(), previewWnd());
+            else if (a == L"pv") printf("preview=%d foreground=%d\n", previewWnd() && IsWindowVisible(previewWnd()), GetForegroundWindow() == wnd());
+            else if (a == L"down") key(WORD(wcstol(v.c_str(), nullptr, 0)), false);
+            else if (a == L"up") key(WORD(wcstol(v.c_str(), nullptr, 0)), true);
+            else if (a == L"cshift") { key(VK_CONTROL, false); key(VK_SHIFT, false); tap(WORD(wcstol(v.c_str(), nullptr, 0))); key(VK_SHIFT, true); key(VK_CONTROL, true); }
+            else if (a == L"rup") { INPUT in{}; in.type = INPUT_MOUSE; in.mi.dwFlags = MOUSEEVENTF_RIGHTUP; SendInput(1, &in, sizeof in); }
             else if (a == L"hotkey") { hotkeyDown(); hotkeyUp(); }
             else if (a == L"vis") printf("visible=%d foreground=%d\n", IsWindowVisible(wnd()), GetForegroundWindow() == wnd());
-            else if (a == L"pos" || a == L"click") {   // relative to the window
+            else if (a == L"pos" || a == L"click" || a == L"rdown") {   // relative to the window
                 RECT r;
                 GetWindowRect(wnd(), &r);
                 int x = _wtoi(v.c_str()); if (x < 0) x += r.right - r.left; int y = _wtoi(v.substr(v.find(L',') + 1).c_str());
                 SetCursorPos(r.left + x, r.top + y);
                 Sleep(30);
+                if (a == L"rdown") { INPUT in{}; in.type = INPUT_MOUSE; in.mi.dwFlags = MOUSEEVENTF_RIGHTDOWN; SendInput(1, &in, sizeof in); }
                 if (a == L"click") {
                     INPUT in[2]{};
                     in[0].type = in[1].type = INPUT_MOUSE;

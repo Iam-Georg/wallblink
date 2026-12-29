@@ -1,5 +1,7 @@
 #include "system.h"
 #include <algorithm>
+#include <fstream>
+#include <iterator>
 #include <shlwapi.h>
 #include <shobjidl.h>
 
@@ -50,6 +52,37 @@ HRESULT setWallpaper(const std::wstring& path) {
     if (FAILED(hr)) return hr;
     dw->SetPosition(DWPOS_FILL);
     return dw->SetWallpaper(nullptr, path.c_str());
+}
+
+std::vector<std::wstring> readLines(const std::wstring& file) {
+    std::ifstream in(file.c_str(), std::ios::binary);
+    std::string s((std::istreambuf_iterator<char>(in)), {});
+    std::vector<std::wstring> out;
+    for (size_t p = 0; p < s.size();) {
+        size_t e = std::min(s.find_first_of("\r\n", p), s.size());
+        int n = MultiByteToWideChar(CP_UTF8, 0, s.data() + p, int(e - p), nullptr, 0);
+        std::wstring w(size_t(n), 0);
+        MultiByteToWideChar(CP_UTF8, 0, s.data() + p, int(e - p), w.data(), n);
+        if (!w.empty()) out.push_back(std::move(w));
+        p = e + 1;
+    }
+    return out;
+}
+
+bool writeLines(const std::wstring& file, const std::vector<std::wstring>& lines) {
+    std::wstring tmp = file + L".tmp";
+    {
+        std::ofstream o(tmp.c_str(), std::ios::binary | std::ios::trunc);
+        for (auto& l : lines) {
+            int n = WideCharToMultiByte(CP_UTF8, 0, l.data(), int(l.size()), nullptr, 0, nullptr, nullptr);
+            std::string s(size_t(n), 0);
+            WideCharToMultiByte(CP_UTF8, 0, l.data(), int(l.size()), s.data(), n, nullptr, nullptr);
+            o << s << "\r\n";
+        }
+        o.close();
+        if (!o) { DeleteFileW(tmp.c_str()); return false; }
+    }
+    return MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 
 void ActionThread::start() {

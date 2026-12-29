@@ -18,6 +18,7 @@ struct ThumbResult {
     enum Status { Ok, Broken, Busy };
     uint64_t key = 0;
     int w = 0, h = 0;
+    bool preview = false;
     Status status = Broken;
     std::vector<uint32_t> px;   // BGRA, premultiplied, corners already rounded
 };
@@ -32,6 +33,9 @@ public:
     // Visible pictures: highest priority. cancelHot returns the jobs that have not started yet.
     std::vector<uint64_t> cancelHot();
     void setHot(std::vector<ThumbJob> jobs, float cornerRadius);
+    // Full-screen preview, comes before everything else. A new request replaces one that has not started yet.
+    void setPreview(ThumbJob job);
+    void cancelPreview();
     // All pictures: only fills the disk cache, then removes orphaned files.
     void setCold(std::vector<ThumbJob> jobs, std::vector<uint64_t> allKeys);
 
@@ -53,7 +57,7 @@ private:
     std::vector<std::thread> threads_;
     std::mutex m_;
     std::condition_variable cv_;
-    std::deque<ThumbJob> hot_, cold_;
+    std::deque<ThumbJob> hot_, cold_, preview_;
     std::vector<uint64_t> pruneKeep_;
     bool prunePending_ = false;
     int coldRunning_ = 0;

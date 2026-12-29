@@ -4,7 +4,7 @@
 
 namespace {
 constexpr UINT WM_ICON = WM_APP + 1, WM_TIP = WM_APP + 2, WM_INFO = WM_APP + 3;
-enum Cmd { Open = 1, Folder, Choose, Starter, Autostart, Quit };
+enum Cmd { Open = 1, Folder, Choose, Starter, Names, Autostart, Quit };
 }
 
 void Tray::start(HINSTANCE inst) {
@@ -77,6 +77,7 @@ void Tray::menu() {
     AppendMenuW(m, MF_STRING, Folder, tr(L"Show folder", L"Ordner öffnen"));
     AppendMenuW(m, MF_STRING, Choose, tr(L"Choose folder\x2026", L"Ordner wählen\x2026"));
     AppendMenuW(m, MF_STRING | (starterActive() ? MF_CHECKED : 0), Starter, tr(L"Use starter pictures", L"Startbilder verwenden"));
+    AppendMenuW(m, MF_STRING | (namesShown() ? MF_CHECKED : 0), Names, tr(L"Show file names", L"Dateinamen anzeigen"));
     AppendMenuW(m, MF_STRING | (autostartEnabled() ? MF_CHECKED : 0), Autostart, tr(L"Start with Windows", L"Mit Windows starten"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, Quit, tr(L"Quit", L"Beenden"));
@@ -91,6 +92,7 @@ void Tray::menu() {
     if (c == Folder) onFolder();
     if (c == Choose) onChooseFolder();
     if (c == Starter) onStarter();
+    if (c == Names) onNames();
     if (c == Autostart) setAutostart(!autostartEnabled());
     if (c == Quit) onQuit();
 }

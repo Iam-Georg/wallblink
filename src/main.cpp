@@ -30,7 +30,7 @@ void logf(const char* fmt, ...) {
     fclose(f);
 }
 
-static constexpr UINT WM_FILES = WM_APP + 10, WM_CONFIG = WM_APP + 11, WM_OPEN = WM_APP + 12;
+static constexpr UINT WM_FILES = WM_APP + 10, WM_CONFIG = WM_APP + 11, WM_OPEN = WM_APP + 12, WM_NAMES = WM_APP + 13;
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     std::wstring dataDir;
@@ -90,6 +90,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     Tray tray;
     Watcher watcher;
 
+    picker.dataDir = dataDir;
+    picker.onSave = [&](const std::wstring& file, std::vector<std::wstring> lines) {
+        actions.post([file, lines = std::move(lines)] {
+            if (!writeLines(file, lines)) logf("could not write %ls", file.c_str());
+        });
+    };
+    std::atomic<bool> names{cfg.names};   // also read by the tray thread
+    picker.setNames(cfg.names);
+    picker.onNames = [&](bool show) {
+        names = show;
+        actions.post([configFile, show] { writeNames(configFile, show); });
+    };
     if (!picker.create(inst, cacheDir, screenDir, cfg.gpu)) return 1;
     HWND hwnd = picker.hwnd();
     actions.start();
@@ -133,6 +145,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             if (writeFolder(configFile, L"")) PostMessageW(hwnd, WM_OPEN, 0, 0);
         });
     };
+    tray.onNames = [&] { PostMessageW(hwnd, WM_NAMES, 0, 0); };
+    tray.namesShown = [&] { return names.load(); };
     tray.starterActive = [&] {
         std::lock_guard l(folderMutex);
         return starter;
@@ -169,6 +183,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     picker.onMessage = [&](UINT m) {
         if (m == WM_OPEN) {
             picker.show(nowMs());
+        } else if (m == WM_NAMES) {
+            picker.toggleNames();
         } else if (m == WM_FILES) {
             std::wstring f;
             auto files = watcher.takeFiles(f);
@@ -177,6 +193,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             Config n = loadConfig(configFile);
             bool hk = n.hotkeyText != cfg.hotkeyText, dir = n.folder != cfg.folder, gpu = n.gpu != cfg.gpu;
             cfg = n;
+            names = cfg.names;
+            picker.setNames(cfg.names);
             if (hk) registerHotkey();
             if (gpu) picker.setHardware(cfg.gpu);
             if (dir) {
