@@ -14,6 +14,7 @@ public:
     std::function<void(const std::wstring& path)> onPick;   // original or prepared copy
     std::function<void()> onChooseFolder;      // Ctrl+O
     std::function<void(UINT msg)> onMessage;   // WM_APP+10 and above
+    std::wstring starterDir;                   // folder of the built-in pictures, shown under a friendly name
 
     bool create(HINSTANCE inst, const std::wstring& cacheDir, const std::wstring& screenDir, bool hardware);
     void destroy();
@@ -100,6 +101,7 @@ private:
     std::unordered_map<uint64_t, ItemPtr> byKey_;
     std::wstring filter_, status_;
 
+    uint64_t inUse_ = 0;     // key of the prepared copy that Windows currently uses, from any folder
     uint64_t current_ = 0;   // key of the active wallpaper, 0 = not in this folder
     int sel_ = 0, hover_ = -1;
     bool hoverFolder_ = false;

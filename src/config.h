@@ -7,6 +7,7 @@ struct Config {
     UINT mods = MOD_WIN, vk = 'Y';
     bool hotkeyValid = true;
     std::wstring folder;
+    bool starter = false;   // no folder chosen: `folder` is the one with the built-in pictures
     bool gpu = false;
 };
 
@@ -15,6 +16,8 @@ Config loadConfig(const std::wstring& file);
 
 // Windows folder dialog; writes the chosen folder to the config. false = cancelled.
 bool chooseFolder(const std::wstring& file);
+// Writes the folder to the config. Empty = built-in starter pictures.
+bool writeFolder(const std::wstring& file, const std::wstring& folder);
 
 bool autostartEnabled();
 void setAutostart(bool on);

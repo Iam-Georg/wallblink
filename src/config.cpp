@@ -7,16 +7,14 @@
 
 namespace {
 
-const char kDefaultHead[] =
+const char kDefault[] =
     "# Wallblink - changes apply as soon as you save this file.\r\n"
     "\r\n"
     "# Hotkey: Ctrl, Alt, Shift, Win + letter, digit, F1-F24 or Space\r\n"
     "hotkey = Win+Y\r\n"
     "\r\n"
-    "# Folder with your pictures\r\n"
-    "folder = ";
-const char kDefaultTail[] =
-    "\r\n"
+    "# Folder with your pictures. Empty = built-in starter pictures\r\n"
+    "folder =\r\n"
     "\r\n"
     "# software = little memory, leaves the graphics card alone. gpu = graphics card (about 50 MB more)\r\n"
     "renderer = software\r\n";
@@ -26,18 +24,6 @@ std::string narrow(const std::wstring& w) {
     std::string s(size_t(n), 0);
     WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), s.data(), n, nullptr, nullptr);
     return s;
-}
-
-// The user's Pictures folder, or a "wallpaper(s)" folder inside it if there is one.
-std::wstring defaultFolder() {
-    PWSTR p = nullptr;
-    std::wstring pics = L"C:\\";
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures, 0, nullptr, &p))) pics = p;
-    CoTaskMemFree(p);
-    for (auto sub : {L"\\wallpaper", L"\\wallpapers"})
-        if (DWORD a = GetFileAttributesW((pics + sub).c_str()); a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY))
-            return pics + sub;
-    return pics;
 }
 
 std::wstring widen(const std::string& s) {
@@ -160,7 +146,7 @@ struct DirWatch {
 Config loadConfig(const std::wstring& file) {
     if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) {
         std::ofstream o(file.c_str(), std::ios::binary);
-        o << kDefaultHead << narrow(defaultFolder()) << kDefaultTail;
+        o << kDefault;
     }
     Config c;
     c.folder.clear();
@@ -179,7 +165,8 @@ Config loadConfig(const std::wstring& file) {
         else if (k == L"folder" && !v.empty()) c.folder = v;
         else if (k == L"renderer") c.gpu = lower(v) == L"gpu";
     }
-    c.folder = c.folder.empty() ? defaultFolder() : expand(c.folder);
+    c.starter = c.folder.empty();
+    c.folder = c.starter ? file.substr(0, file.find_last_of(L'\\')) + L"\\starter" : expand(c.folder);
     c.hotkeyValid = parseHotkey(c.hotkeyText, c.mods, c.vk);
     if (!c.hotkeyValid) { c.mods = MOD_WIN; c.vk = 'Y'; }
     return c;
@@ -193,13 +180,20 @@ bool chooseFolder(const std::wstring& file) {
     dlg->SetOptions(opt | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
     dlg->SetTitle(tr(L"Choose your wallpaper folder", L"Ordner mit Wallpapern wählen"));
     ComPtr<IShellItem> cur, res;
-    if (SUCCEEDED(SHCreateItemFromParsingName(loadConfig(file).folder.c_str(), nullptr, IID_PPV_ARGS(&cur)))) dlg->SetFolder(cur.Get());
+    Config now = loadConfig(file);
+    HRESULT hr = now.starter ? SHGetKnownFolderItem(FOLDERID_Pictures, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&cur))
+                             : SHCreateItemFromParsingName(now.folder.c_str(), nullptr, IID_PPV_ARGS(&cur));
+    if (SUCCEEDED(hr)) dlg->SetFolder(cur.Get());
     PWSTR p = nullptr;
     if (FAILED(dlg->Show(nullptr)) || FAILED(dlg->GetResult(&res)) || FAILED(res->GetDisplayName(SIGDN_FILESYSPATH, &p)))
         return false;
-    std::string path = narrow(p);
+    std::wstring folder = p;
     CoTaskMemFree(p);
+    return writeFolder(file, folder);
+}
 
+bool writeFolder(const std::wstring& file, const std::wstring& folder) {
+    std::string entry = folder.empty() ? "folder =" : "folder = " + narrow(folder);
     // Replace only the folder line, keep everything else as it is.
     std::string s, out;
     {
@@ -215,12 +209,12 @@ bool chooseFolder(const std::wstring& file) {
         size_t q = line.find('=');
         if (q != line.npos && lower(trim(widen(line.substr(0, q)))) == L"folder") {
             if (done) continue;
-            line = "folder = " + path;
+            line = entry;
             done = true;
         }
         out += line + "\r\n";
     }
-    if (!done) out += "folder = " + path + "\r\n";
+    if (!done) out += entry + "\r\n";
     std::ofstream o(file.c_str(), std::ios::binary | std::ios::trunc);
     o << out;
     return bool(o);

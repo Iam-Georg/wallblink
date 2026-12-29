@@ -365,6 +365,7 @@ int Picker::hitTest(POINT p) const {
 // ---------------------------------------------------------------- Data
 
 void Picker::setFiles(std::vector<FileEntry> files, std::wstring folder) {
+    bool switched = folder != folder_;
     folder_ = std::move(folder);
     uint64_t selKey = sel_ < int(view_.size()) ? view_[sel_]->f.key : 0;
     std::unordered_map<uint64_t, ItemPtr> next;
@@ -389,7 +390,7 @@ void Picker::setFiles(std::vector<FileEntry> files, std::wstring folder) {
     for (size_t i = 0; i < view_.size(); ++i)
         if (view_[i]->f.key == selKey) s = int(i);
     readCurrent();
-    if (visible_) select(s, true);
+    if (visible_ && !switched) select(s, true);
     else selectCurrent();
     prefetchAll();
 }
@@ -422,6 +423,7 @@ void Picker::prefetchAll() {
         if (it->state == State::None || it->state == State::Queued)
             jobs.push_back({it->f.key, it->f.path, lay_.tileW, lay_.tileH});
     }
+    if (!keys.empty() && inUse_) keys.push_back(inUse_);   // Windows still refers to this copy, even from another folder
     screen_ = {};
     EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR, HDC, LPRECT r, LPARAM p) -> BOOL {
         auto& s = *reinterpret_cast<SIZE*>(p);
@@ -511,7 +513,7 @@ void Picker::setStatus(std::wstring s) {
 void Picker::readCurrent() {
     wchar_t p[1024] = L"";
     DWORD n = sizeof p;
-    current_ = 0;
+    current_ = inUse_ = 0;
     if (RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"WallPaper", RRF_RT_REG_SZ, nullptr, p, &n) != ERROR_SUCCESS) return;
     for (auto& it : items_)
         if (!_wcsicmp(it->f.path.c_str(), p)) { current_ = it->f.key; return; }
@@ -519,7 +521,9 @@ void Picker::readCurrent() {
     const wchar_t* name = wcsrchr(p, L'\\');
     wchar_t* end = nullptr;
     uint64_t key = name ? wcstoull(name + 1, &end, 16) : 0;
-    if (name && end == name + 17 && *end == L'_' && byKey_.count(key)) current_ = key;
+    if (!name || end != name + 17 || *end != L'_') return;
+    inUse_ = key;
+    if (byKey_.count(key)) current_ = key;
 }
 
 void Picker::selectCurrent() {
@@ -736,7 +740,9 @@ void Picker::draw(ID2D1DeviceContext* dc) {
         if (it.label) dc->DrawTextLayout({rc.left, rc.bottom + l.s}, it.label.Get(), color(i == sel_ ? cText : cDim));
     }
     if (view_.empty()) {
-        std::wstring t = items_.empty()
+        std::wstring t = items_.empty() && folder_ == starterDir
+                             ? tr(L"Drawing the starter pictures\x2026", L"Startbilder werden gezeichnet\x2026")
+                         : items_.empty()
                              ? tr(L"No pictures in ", L"Keine Bilder in ") + folder_ +
                                    tr(L"  \x2013  choose another folder at the top right", L"  \x2013  oben rechts einen anderen Ordner wählen")
                              : tr(L"No match", L"Kein Treffer");
@@ -759,6 +765,7 @@ void Picker::draw(ID2D1DeviceContext* dc) {
     // Button with the current folder; a click opens the folder dialog
     std::wstring leaf = folder_.substr(folder_.find_last_of(L'\\') + 1);
     if (leaf.empty()) leaf = folder_;
+    if (folder_ == starterDir) leaf = tr(L"Starter pictures", L"Startbilder");
     ComPtr<IDWriteTextLayout> ft;
     dw_->CreateTextLayout(leaf.c_str(), UINT32(leaf.size()), fInfo_.Get(), 200 * l.s, 32 * l.s, &ft);
     float fw = 0;

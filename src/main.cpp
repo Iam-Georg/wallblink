@@ -5,6 +5,7 @@
 //   --quit           quits the running instance
 #include "config.h"
 #include "picker.h"
+#include "starter.h"
 #include "tray.h"
 #include <cstdarg>
 #include <cstdio>
@@ -94,7 +95,24 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     actions.start();
 
     std::wstring folder = cfg.folder;
-    std::mutex folderMutex;   // folder is also read by the tray thread
+    bool starter = cfg.starter;
+    std::mutex folderMutex;   // folder and starter are also read by the tray thread
+
+    // Built-in pictures are drawn when they are needed for the first time.
+    std::atomic<bool> starterStop{false};
+    std::thread starterThread;
+    picker.starterDir = dataDir + L"\\starter";
+    auto ensureStarter = [&] {
+        if (!cfg.starter || starterThread.joinable()) return;
+        starterThread = std::thread([&starterStop, dir = picker.starterDir] {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            createStarterPictures(dir, starterStop);
+            CoUninitialize();
+            HeapCompact(GetProcessHeap(), 0);
+        });
+    };
+    ensureStarter();
     tray.onOpen = [&] { PostMessageW(hwnd, WM_OPEN, 0, 0); };
     tray.onQuit = [&] { PostMessageW(hwnd, WM_CLOSE, 0, 0); };
     tray.onFolder = [&] {
@@ -110,6 +128,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         });
     };
     picker.onChooseFolder = tray.onChooseFolder;
+    tray.onStarter = [&] {
+        actions.post([configFile, hwnd] {
+            if (writeFolder(configFile, L"")) PostMessageW(hwnd, WM_OPEN, 0, 0);
+        });
+    };
+    tray.starterActive = [&] {
+        std::lock_guard l(folderMutex);
+        return starter;
+    };
     tray.start(inst);
 
     auto registerHotkey = [&] {
@@ -153,7 +180,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             if (hk) registerHotkey();
             if (gpu) picker.setHardware(cfg.gpu);
             if (dir) {
-                { std::lock_guard l(folderMutex); folder = cfg.folder; }
+                { std::lock_guard l(folderMutex); folder = cfg.folder; starter = cfg.starter; }
+                ensureStarter();
                 watcher.setFolder(cfg.folder);
             }
         }
@@ -162,6 +190,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     actions.post(refreshAutostart);
 
     int rc = picker.run();
+    starterStop = true;
+    if (starterThread.joinable()) starterThread.join();
     UnregisterHotKey(hwnd, 1);
     watcher.stop();
     actions.stop();

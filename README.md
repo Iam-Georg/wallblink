@@ -24,6 +24,7 @@
 - **Small.** One .exe of about 1 MB, no installer, no admin rights, no runtime to install.
 - **Quiet.** Uses about 9 MB of memory in the background and no CPU time while idle.
 - **Keyboard first.** Type to filter, arrow keys to move, Enter to set. The mouse works too.
+- **Ready right away.** Comes with 18 starter pictures in 4K until you choose your own folder.
 - **Fits in.** Takes its color from your taskbar.
 - **Always up to date.** New, changed and deleted pictures show up by themselves.
 - **Safe with your pictures.** Originals are only ever read, never changed or deleted.
@@ -35,7 +36,7 @@ Supports JPG, PNG, BMP and WebP. The interface is in English, or in German on a 
 
 1. Download `Wallblink.exe` from the [latest release](https://github.com/Iam-Georg/wallblink/releases/latest) and put it wherever you like.
 2. Start it. It waits in the system tray.
-3. Press <kbd>Win</kbd>+<kbd>Y</kbd> and click the folder button at the top right to choose your wallpaper folder.
+3. Press <kbd>Win</kbd>+<kbd>Y</kbd> and pick one of the starter pictures, or click the folder button at the top right to choose your own wallpaper folder.
 
 The .exe is not code-signed, so Windows SmartScreen may warn you the first time you start it. If you would rather not trust a download, you can [build it yourself](#build-it-yourself). The released file is built from this source code by [GitHub Actions](.github/workflows/build.yml).
 
@@ -63,13 +64,16 @@ Settings are in `%LOCALAPPDATA%\Wallblink\config.ini`. Changes apply as soon as 
 # Ctrl, Alt, Shift, Win + letter, digit, F1-F24 or Space
 hotkey = Win+Y
 
-# Folder with your pictures (subfolders are not included)
+# Folder with your pictures (subfolders are not included).
+# Leave it empty to use the starter pictures.
 folder = C:\Users\you\Pictures\wallpaper
 
 # software = little memory, leaves the graphics card alone
 # gpu      = graphics card, about 50 MB more memory
 renderer = software
 ```
+
+To go back to the starter pictures later, right-click the tray icon and choose **Use starter pictures**.
 
 ## Measurements
 
@@ -91,6 +95,7 @@ Not tested yet: several monitors, display scaling other than 100 %, and Windows 
 
 - Plain C++20 with Win32, Direct2D, DirectWrite and DirectComposition. No frameworks.
 - The window is created once and stays ready, so opening it only has to draw one frame.
+- The starter pictures are drawn by code the first time they are needed, so they add almost nothing to the size of the .exe.
 - Pictures are decoded on background threads. The thread that draws the window never waits for them.
 - Thumbnails and screen-sized copies are cached in `%LOCALAPPDATA%\Wallblink` and cleaned up when a picture disappears.
 
