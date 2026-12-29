@@ -365,7 +365,9 @@ Picker::Layout Picker::computeLayout(const MONITORINFO& mi, UINT dpi) const {
     l.rowH = l.tileH + (names_ ? l.labelH + px(8) : l.gap);
     int mw = int((mi.rcWork.right - mi.rcWork.left) * 0.94), mh = int((mi.rcWork.bottom - mi.rcWork.top) * 0.92);
     l.cols = std::clamp((mw - 2 * l.pad + l.gap) / (l.tileW + l.gap), 1, 4);
-    l.rows = std::clamp((mh - l.searchH - l.pad) / l.rowH, 1, 4);
+    // Only as tall as the folder needs. A search does not change the height, the window would jump while typing.
+    int needed = (int(items_.size()) + l.cols - 1) / l.cols;
+    l.rows = std::clamp(std::min(needed, (mh - l.searchH - l.pad) / l.rowH), 1, 4);
     l.w = 2 * l.pad + l.cols * l.tileW + (l.cols - 1) * l.gap;
     l.viewH = l.rows * l.rowH;
     l.h = l.searchH + l.pad + l.viewH;
@@ -498,6 +500,10 @@ void Picker::setFiles(std::vector<FileEntry> files, std::wstring folder) {
     byKey_ = std::move(next);
     sortItems();
     applyFilter(false);
+    if (Layout l = computeLayout(mi_, UINT(lay_.dpi)); l.h != lay_.h) {
+        applyLayout(l);
+        if (visible_) place();
+    }
     int s = sel_;
     for (size_t i = 0; i < view_.size(); ++i)
         if (view_[i]->f.key == selKey) s = int(i);

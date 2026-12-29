@@ -29,7 +29,7 @@
 - **See it first.** Hold Space to see the highlighted picture on the full screen.
 - **Favorites and undo.** Star the pictures you like best and they come first. Ctrl+Z brings back the previous wallpaper.
 - **Smooth.** Short animations that never make you wait. They can be switched off.
-- **Fits in.** Takes its color from your taskbar.
+- **Fits in.** Takes its color from your taskbar, and the window is only as tall as your pictures need.
 - **Always up to date.** New, changed and deleted pictures show up by themselves.
 - **Safe with your pictures.** Originals are only ever read, never changed or deleted.
 - **Leaves games alone.** The hotkey uses the official `RegisterHotKey` function. No keyboard hooks, and it never touches other programs.
