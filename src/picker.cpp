@@ -1046,7 +1046,7 @@ void Picker::draw(ID2D1DeviceContext* dc) {
         dc->DrawRoundedRectangle({{rc.left - o, rc.top - o, rc.right + o, rc.bottom + o}, r + o, r + o}, brush, 3 * l.s);
     };
     if (!light_) buildLight();
-    const float reach = 320 * l.s;
+    const float reach = 200 * l.s;
     if (light_) {
         light_->SetCenter(lamp_);
         light_->SetRadiusX(reach);
