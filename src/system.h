@@ -22,6 +22,9 @@ std::vector<FileEntry> scanFolder(const std::wstring& folder, const std::wstring
 // Sets the picture on all monitors in "Fill" mode. May take a while -> never call on the UI thread.
 HRESULT setWallpaper(const std::wstring& path);
 
+// A game, a video or a presentation fills the screen.
+bool fullScreenAppRunning();
+
 // UTF-8 text files with one entry per line. Writing replaces the file in one step.
 std::vector<std::wstring> readLines(const std::wstring& file);
 bool writeLines(const std::wstring& file, const std::vector<std::wstring>& lines);

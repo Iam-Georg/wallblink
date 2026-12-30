@@ -3,6 +3,7 @@
 //   --data <dir>     different data directory (default: %LOCALAPPDATA%\Wallblink)
 //   --choose-folder  folder dialog (separate process, keeps the background process small)
 //   --quit           quits the running instance
+//   --dry-run        for tests: changes neither the wallpaper nor the autostart entry, only logs it
 #include "config.h"
 #include "picker.h"
 #include "starter.h"
@@ -34,13 +35,14 @@ static constexpr UINT WM_FILES = WM_APP + 10, WM_CONFIG = WM_APP + 11, WM_OPEN =
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     std::wstring dataDir;
-    bool quit = false, choose = false;
+    bool quit = false, choose = false, dry = false;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
         if (a == L"--log") g_logOn = true;
         else if (a == L"--quit") quit = true;
+        else if (a == L"--dry-run") dry = true;
         else if (a == L"--choose-folder") choose = true;
         else if (a == L"--data" && i + 1 < argc) dataDir = argv[++i];
     }
@@ -99,10 +101,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     std::atomic<bool> names{cfg.names};   // also read by the tray thread
     std::atomic<Motion> motion{cfg.motion};
     picker.motion = [&] { return motionActive(motion); };
-    picker.setNames(cfg.names);
-    picker.setSort(cfg.sort);
-    picker.setColumns(cfg.columns);
-    picker.setColorLight(cfg.colorLight);
+    picker.setConfig(cfg);
     // While own changes are still being written, the file is out of date. Writing it triggers another WM_CONFIG.
     std::atomic<int> writing{0};
     auto save = [&](std::function<void()> f) {
@@ -115,6 +114,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     };
     picker.onSort = [&](Sort s) { save([configFile, s] { writeSort(configFile, s); }); };
     picker.onColumns = [&](int n) { save([configFile, n] { writeColumns(configFile, n); }); };
+    picker.onSetting = [&](std::wstring key, std::wstring value) { save([configFile, key, value] { writeValue(configFile, key, value); }); };
+    picker.onAutostart = [&, dry](bool on) {
+        actions.post([dry, on] {
+            logf("autostart %d%s", on, dry ? " (dry run)" : "");
+            if (!dry) setAutostart(on);
+        });
+    };
     if (!picker.create(inst, cacheDir, screenDir, cfg.gpu)) return 1;
     HWND hwnd = picker.hwnd();
     actions.start();
@@ -191,8 +197,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     };
     registerHotkey();
 
-    picker.onPick = [&](const std::wstring& path) {
-        actions.post([path, &tray] {
+    picker.onPick = [&, dry](const std::wstring& path) {
+        actions.post([path, dry, &tray] {
+            if (dry) { logf("setWallpaper (dry run) %ls", path.c_str()); return; }
             double t = nowMs();
             HRESULT hr = setWallpaper(path);
             logf("setWallpaper hr=0x%08lx %.1f ms", static_cast<unsigned long>(hr), nowMs() - t);
@@ -214,10 +221,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             cfg = n;
             names = cfg.names;
             motion = cfg.motion;
-            picker.setNames(cfg.names);
-            picker.setSort(cfg.sort);
-            picker.setColumns(cfg.columns);
-            picker.setColorLight(cfg.colorLight);
+            picker.setConfig(cfg);
             if (hk) registerHotkey();
             if (gpu) picker.setHardware(cfg.gpu);
             if (dir) {

@@ -8,7 +8,7 @@
 namespace {
 
 const char kDefault[] =
-    "# Wallblink - changes apply as soon as you save this file.\r\n"
+    "# Wallblink - changes apply as soon as you save this file. Most of it is also in the settings of the window.\r\n"
     "\r\n"
     "# Hotkey: Ctrl, Alt, Shift, Win + letter, digit, F1-F24 or Space\r\n"
     "hotkey = Win+Y\r\n"
@@ -24,6 +24,16 @@ const char kDefault[] =
     "\r\n"
     "# Pictures per row, 3 (large) to 6 (small) (Ctrl+mouse wheel changes it)\r\n"
     "columns = 4\r\n"
+    "\r\n"
+    "# Automatic change: off, start (each time Wallblink starts), daily or daynight\r\n"
+    "change = off\r\n"
+    "# Pictures for start and daily: all or favorites\r\n"
+    "change_from = all\r\n"
+    "# Pictures and times for daynight\r\n"
+    "day_picture =\r\n"
+    "night_picture =\r\n"
+    "day_start = 07:00\r\n"
+    "night_start = 19:00\r\n"
     "\r\n"
     "# Highlight and light around the mouse: color (of the picture) or white\r\n"
     "light = color\r\n"
@@ -89,6 +99,11 @@ bool parseHotkey(const std::wstring& text, UINT& mods, UINT& vk) {
     }
     // Without a modifier only F-keys are allowed, otherwise the key would be blocked everywhere.
     return vk && (mods || vk >= VK_F1);
+}
+
+int parseTime(const std::wstring& s, int def) {
+    int h = 0, m = 0;
+    return swscanf(s.c_str(), L"%d:%d", &h, &m) >= 1 && h >= 0 && h < 24 && m >= 0 && m < 60 ? h * 60 + m : def;
 }
 
 constexpr wchar_t kRun[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", kRunName[] = L"Wallblink";
@@ -166,6 +181,16 @@ bool motionActive(Motion m) {
     return m == Motion::On || (m == Motion::System && effects);
 }
 
+const wchar_t* changeName(Change c) {
+    return c == Change::Start ? L"start" : c == Change::Daily ? L"daily" : c == Change::DayNight ? L"daynight" : L"off";
+}
+
+std::wstring timeText(int minutes) {
+    wchar_t b[32];
+    swprintf(b, 32, L"%02d:%02d", minutes / 60, minutes % 60);
+    return b;
+}
+
 Config loadConfig(const std::wstring& file) {
     if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) {
         std::ofstream o(file.c_str(), std::ios::binary);
@@ -189,10 +214,20 @@ Config loadConfig(const std::wstring& file) {
         else if (k == L"names") c.names = lower(v) != L"hide";
         else if (k == L"sort") c.sort = lower(v) == L"newest" ? Sort::Newest : lower(v) == L"used" ? Sort::Used : Sort::Name;
         else if (k == L"columns") { if (int n = _wtoi(v.c_str())) c.columns = std::clamp(n, kMinColumns, kMaxColumns); }
+        else if (k == L"change") {
+            for (Change x : {Change::Start, Change::Daily, Change::DayNight})
+                if (lower(v) == changeName(x)) c.change = x;
+        }
+        else if (k == L"change_from") c.favoritesOnly = lower(v) == L"favorites";
+        else if (k == L"day_picture") c.dayPicture = v;
+        else if (k == L"night_picture") c.nightPicture = v;
+        else if (k == L"day_start") c.dayStart = parseTime(v, c.dayStart);
+        else if (k == L"night_start") c.nightStart = parseTime(v, c.nightStart);
         else if (k == L"light") c.colorLight = lower(v) != L"white";
         else if (k == L"animations") c.motion = lower(v) == L"on" ? Motion::On : lower(v) == L"off" ? Motion::Off : Motion::System;
         else if (k == L"renderer") c.gpu = lower(v) == L"gpu";
     }
+    if (c.nightStart == c.dayStart) c.nightStart = (c.dayStart + 12 * 60) % (24 * 60);
     c.starter = c.folder.empty();
     c.folder = c.starter ? file.substr(0, file.find_last_of(L'\\')) + L"\\starter" : expand(c.folder);
     c.hotkeyValid = parseHotkey(c.hotkeyText, c.mods, c.vk);
@@ -220,8 +255,7 @@ bool chooseFolder(const std::wstring& file) {
     return writeFolder(file, folder);
 }
 
-// Replaces only the line with this key, keeps everything else as it is.
-static bool writeValue(const std::wstring& file, const std::wstring& key, const std::wstring& value) {
+bool writeValue(const std::wstring& file, const std::wstring& key, const std::wstring& value) {
     std::string entry = narrow(value.empty() ? key + L" =" : key + L" = " + value);
     std::string s, out;
     {

@@ -1,6 +1,7 @@
 // Stress test for a running instance started with its own --data directory.
 //   stress <seconds> <picture dir> <source image dir> <config.ini> [seed]
-// Posts window messages directly, so it never types into other windows, and never confirms a wallpaper.
+// The instance must run with --dry-run, because this also picks pictures and changes settings.
+// Posts window messages directly, so it never types into other windows.
 // Meanwhile a second thread adds, truncates, corrupts, renames and deletes files and rewrites the config.
 #include "../src/util.h"
 #include <atomic>
@@ -63,6 +64,8 @@ int wmain(int argc, wchar_t** argv) {
                         o << "hotkey = " << hk[r() % 7] << "\nfolder = ";
                         auto u = (r() % 6 ? pics : pics / L"missing").u8string();
                         o.write(reinterpret_cast<const char*>(u.data()), std::streamsize(u.size()));
+                        const char* ch[] = {"off", "start", "daily", "daynight", "x"};
+                        o << "\nchange = " << ch[r() % 5] << "\nday_start = " << r() % 26 << ":" << r() % 70 << "\nnight_start = " << r() % 24 << ":00";
                         o << "\nrenderer = " << (r() % 2 ? "gpu" : "software") << "\n";
                         for (unsigned i = r() % 60; i--;) o.put(char(r()));
                         ++cfgOps;
@@ -79,17 +82,26 @@ int wmain(int argc, wchar_t** argv) {
     double t0 = nowMs(), worst = 0, nextPrint = t0 + 5000;
     long events = 0, toggles = 0;
     bool dead = false;
+    static const WPARAM nav[] = {VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_PRIOR, VK_NEXT, VK_HOME, VK_END};
     while (nowMs() - t0 < seconds * 1000) {
         HWND h = wnd();
         if (!h || WaitForSingleObject(proc, 0) == WAIT_OBJECT_0) { dead = true; break; }
         unsigned k = r() % 100;
-        static const WPARAM nav[] = {VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_PRIOR, VK_NEXT, VK_HOME, VK_END};
+
         if (r() % 8 == 0) {   // second row only (display scaling 100 %): tabs, colors, order, slider
             LPARAM at = MAKELPARAM(20 + r() % 1070, 60 + r() % 24);
             PostMessageW(h, WM_LBUTTONDOWN, 0, at);
             if (r() % 2) PostMessageW(h, WM_MOUSEMOVE, 0, at + 30);
             PostMessageW(h, WM_LBUTTONUP, 0, at);
             if (r() % 3 == 0) PostMessageW(h, WM_KEYDOWN, VK_TAB, 0);
+        }
+        if (r() % 25 == 0) {   // settings; the instance must run with --dry-run
+            PostMessageW(h, WM_LBUTTONUP, 0, MAKELPARAM(1074, 29));
+            for (unsigned i = r() % 12; i--;) {
+                if (r() % 2) PostMessageW(h, WM_LBUTTONUP, 0, MAKELPARAM(250 + r() % 420, 98 + r() % 330));
+                else PostMessageW(h, WM_KEYDOWN, r() % 3 ? nav[r() % 4] : r() % 2 ? VK_RETURN : VK_F13 + r() % 9, 0);
+            }
+            if (r() % 2) PostMessageW(h, WM_TIMECHANGE, 0, 0);
         }
         if (k < 8) { PostMessageW(h, IsWindowVisible(h) ? WM_KEYDOWN : WM_APP + 12, IsWindowVisible(h) ? VK_ESCAPE : 0, 0); ++toggles; }
         else if (k < 55) PostMessageW(h, WM_KEYDOWN, nav[r() % 8], 0);

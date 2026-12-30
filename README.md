@@ -30,6 +30,7 @@
 - **Find it faster.** Subfolders become tabs, color dots show only pictures in that color, and you can sort by name, newest or most used.
 - **Your size.** Three to six pictures per row, with the slider or <kbd>Ctrl</kbd> + mouse wheel.
 - **Favorites and undo.** Star the pictures you like best and they come first. Ctrl+Z brings back the previous wallpaper.
+- **Changes by itself, if you like.** A new picture at every start or every day, or one for the day and one for the night. Never while a game is in full screen.
 - **Smooth.** Short animations that never make you wait. They can be switched off.
 - **Fits in.** Takes its color from your taskbar, and the window is only as tall as your pictures need.
 - **Always up to date.** New, changed and deleted pictures show up by themselves.
@@ -67,19 +68,34 @@ To start it with Windows, right-click the tray icon and choose **Start with Wind
 | <kbd>Ctrl</kbd>+<kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd> or mouse wheel | Picture size: larger, smaller, normal |
 | <kbd>Ctrl</kbd>+<kbd>N</kbd> | Show or hide the file names |
 | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Choose another folder |
+| <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
 | <kbd>Esc</kbd> or click outside | Close without changing anything |
 
 A check mark shows the wallpaper that is currently set. While you type a search, Space is a normal space; press an arrow key first to use it for the preview.
 
 ### With the mouse
 
-- Buttons in the top bar: previous wallpaper, random picture, show or hide the file names, choose a folder.
+- Buttons in the top bar: previous wallpaper, random picture, show or hide the file names, choose a folder, settings.
 - Below them: a tab for each subfolder (the wheel switches, too), color dots, order, and a slider for the picture size.
 - Buttons on the picture under the mouse: star (favorite) and eye (preview). The preview stays open until you click; the wheel goes through the pictures.
 
 ## Configuration
 
-Settings are in `%LOCALAPPDATA%\Wallblink\config.ini`. Changes apply as soon as you save the file.
+Click the gear at the top right or press <kbd>Ctrl</kbd>+<kbd>,</kbd>. To change the hotkey, click it and press the new keys.
+
+![The settings page](docs/settings.png)
+
+### Automatic change
+
+- **Every start:** a new picture each time Wallblink starts.
+- **Daily:** a new picture at midnight, or as soon as Wallblink runs on that day.
+- **Day and night:** two pictures of your choice that switch at the times you set.
+
+A picture you pick yourself stays until the next change. While a game or another app is in full screen, Wallblink waits. It has to be running for this, so turn on **Start with Windows**.
+
+### Config file
+
+All settings are also in `%LOCALAPPDATA%\Wallblink\config.ini`. Changes apply as soon as you save the file.
 
 ```ini
 # Ctrl, Alt, Shift, Win + letter, digit, F1-F24 or Space
@@ -97,6 +113,16 @@ sort = name
 
 # Pictures per row, 3 (large) to 6 (small) (Ctrl+mouse wheel changes it)
 columns = 4
+
+# Automatic change: off, start (each time Wallblink starts), daily or daynight
+change = off
+# Pictures for start and daily: all or favorites
+change_from = all
+# Pictures and times for daynight
+day_picture =
+night_picture =
+day_start = 07:00
+night_start = 19:00
 
 # Highlight and light around the mouse: color (of the picture) or white
 light = color
@@ -155,8 +181,6 @@ Turn off **Start with Windows** in the tray menu and choose **Quit**. Then delet
 ## Roadmap
 
 - Linux version
-- Settings inside the window
-- Automatic change, and different pictures for day and night
 - A different wallpaper for each monitor
 
 Ideas and bug reports are welcome in the [issues](https://github.com/Iam-Georg/wallblink/issues).

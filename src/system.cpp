@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <shellapi.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
 
@@ -75,6 +76,24 @@ HRESULT setWallpaper(const std::wstring& path) {
     if (FAILED(hr)) return hr;
     dw->SetPosition(DWPOS_FILL);
     return dw->SetWallpaper(nullptr, path.c_str());
+}
+
+bool fullScreenAppRunning() {
+    QUERY_USER_NOTIFICATION_STATE st;
+    if (SUCCEEDED(SHQueryUserNotificationState(&st)) && (st == QUNS_BUSY || st == QUNS_RUNNING_D3D_FULL_SCREEN || st == QUNS_PRESENTATION_MODE))
+        return true;
+    // Borderless games: a window without title bar that covers the whole monitor
+    HWND f = GetForegroundWindow();
+    wchar_t cls[64] = L"";
+    if (!f || !GetClassNameW(f, cls, 64) || !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW")) return false;
+    RECT r{};
+    MONITORINFO mi{};
+    mi.cbSize = sizeof mi;
+    if ((GetWindowLongW(f, GWL_STYLE) & WS_CAPTION) == WS_CAPTION || !GetWindowRect(f, &r) ||
+        !GetMonitorInfoW(MonitorFromWindow(f, MONITOR_DEFAULTTONEAREST), &mi))
+        return false;
+    const RECT& m = mi.rcMonitor;
+    return r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
 }
 
 std::vector<std::wstring> readLines(const std::wstring& file) {

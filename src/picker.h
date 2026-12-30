@@ -22,7 +22,9 @@ public:
     std::function<void(bool show)> onNames;    // file names were switched on or off
     std::function<void(Sort)> onSort;          // changed in the window
     std::function<void(int)> onColumns;
-    std::wstring dataDir;                      // favorites.txt, history.txt, usage.txt and colors.txt are kept here
+    std::function<void(std::wstring key, std::wstring value)> onSetting;   // changed on the settings page
+    std::function<void(bool on)> onAutostart;
+    std::wstring dataDir;                      // favorites.txt, history.txt, usage.txt, colors.txt and auto.txt are kept here
     std::wstring starterDir;                   // folder of the built-in pictures, shown under a friendly name
 
     bool create(HINSTANCE inst, const std::wstring& cacheDir, const std::wstring& screenDir, bool hardware);
@@ -39,7 +41,7 @@ public:
     void toggleNames();
     void setSort(Sort s);
     void setColumns(int n);
-    void setColorLight(bool on);
+    void setConfig(const Config& c);   // at the start and after each change of the file
 
     // Message loop; sleeps completely when idle.
     int run();
@@ -88,9 +90,9 @@ private:
     void scrollTo(float y, bool snap);
     float maxScroll() const;
     int hitTest(POINT p) const;
-    enum Btn { NoBtn, FolderBtn, NamesBtn, RandomBtn, UndoBtn, SortBtn, SizeBtn, BtnCount, DotBtn = 100, TabBtn = 200 };   // above the pictures
+    enum Btn { NoBtn, FolderBtn, NamesBtn, RandomBtn, UndoBtn, SortBtn, SizeBtn, GearBtn, BtnCount, CellBtn = 20, DotBtn = 100, TabBtn = 200 };   // everything but the pictures
     enum Part { NoPart, StarPart, EyePart };   // on a picture
-    int overButton(POINT p) const;   // Btn, DotBtn + index in dots_ or TabBtn + index in tabs_
+    int overButton(POINT p) const;   // Btn, CellBtn + index in cells_, DotBtn + index in dots_ or TabBtn + index in tabs_
     Part overPart(POINT p, int viewIndex) const;
     void click(int b);
     void relayout();                 // after a change of the picture size or the file names
@@ -132,6 +134,52 @@ private:
     void dropGfx();
     void render(UINT sync);
     void draw(ID2D1DeviceContext* dc);
+    void drawGrid(ID2D1DeviceContext* dc);
+    void drawHeader(ID2D1DeviceContext* dc);
+
+    // Settings page, see settings.cpp
+    enum CellKind { Option, Button, Fixed };
+    struct Cell {
+        int id, value;   // setting and what a click does
+        int row;
+        bool on;
+        CellKind kind;
+        std::wstring text;
+        ComPtr<IDWriteTextLayout> layout;
+        float w;
+        D2D1_RECT_F rc;
+    };
+    void openSettings(bool open);
+    void rebuildSettings();
+    void activate(int id, int value);
+    void settingsKey(WPARAM vk);
+    void captureHotkey(WPARAM vk);
+    void drawSettings(ID2D1DeviceContext* dc);
+    void chooseDayNight(int which);
+    void chosen(const std::wstring& path);
+    Config cfg_;                 // as shown on the page
+    bool configured_ = false;
+    bool settings_ = false;      // the page is open
+    bool autostart_ = false;
+    bool capturing_ = false;     // waiting for a new hotkey
+    bool eatChar_ = false;       // ignore characters of the captured key
+    int chooseFor_ = 0;          // choosing the picture for the day (1) or the night (2)
+    std::vector<std::wstring> rows_;
+    std::vector<Cell> cells_;
+    std::wstring note_;          // problem shown below the settings
+    int focusRow_ = -1, focusValue_ = 0;   // keyboard
+    float settingsA_ = 1;
+
+    // Automatic change
+    static constexpr UINT_PTR kAutoTimer = 3;
+    std::wstring autoPeriod(int* minutesLeft) const;
+    void autoDone();
+    void autoEdited();
+    void autoCheck();
+    std::wstring autoDone_;      // last period in which the wallpaper was changed or picked
+    bool startPending_ = false;
+    std::wstring remember(const std::wstring& original, uint64_t key);   // before setting: undo history, check mark; returns what to set
+    static size_t randomIndex(size_t n);
     void invalidate();
     D2D1_POINT_2F tilePos(int i) const;
 

@@ -7,6 +7,9 @@ enum class Motion { System, On, Off };
 bool motionActive(Motion m);
 
 enum class Sort { Name, Newest, Used };
+enum class Change { Off, Start, Daily, DayNight };   // automatic change
+const wchar_t* changeName(Change c);
+std::wstring timeText(int minutes);                  // 07:30
 constexpr int kMinColumns = 3, kMaxColumns = 6, kDefaultColumns = 4;
 
 struct Config {
@@ -21,6 +24,10 @@ struct Config {
     Sort sort = Sort::Name;
     int columns = kDefaultColumns;   // pictures per row
     bool colorLight = true;          // highlight in the color of the picture instead of white
+    Change change = Change::Off;
+    bool favoritesOnly = false;      // for Start and Daily
+    std::wstring dayPicture, nightPicture;
+    int dayStart = 7 * 60, nightStart = 19 * 60;   // minutes after midnight
 };
 
 // Creates the file with default values if it is missing.
@@ -34,6 +41,8 @@ bool writeNames(const std::wstring& file, bool show);
 bool writeMotion(const std::wstring& file, bool on);
 bool writeSort(const std::wstring& file, Sort sort);
 bool writeColumns(const std::wstring& file, int columns);
+// Replaces only the line with this key, keeps everything else as it is.
+bool writeValue(const std::wstring& file, const std::wstring& key, const std::wstring& value);
 
 bool autostartEnabled();
 void setAutostart(bool on);

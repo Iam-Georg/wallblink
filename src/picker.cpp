@@ -1,10 +1,14 @@
 #include "picker.h"
+#include "theme.h"
 #include <algorithm>
 #include <cmath>
 #include <dwmapi.h>
 #include <random>
 #include <shlwapi.h>
 #include <windowsx.h>
+
+uint32_t cBg = 0x1C1C1C, cTile = 0x292929, cSel = 0x404040, cText = 0xFFFFFF, cDim = 0x9E9E9E, cWarn = 0xF2A56B;
+bool cDark = true;
 
 namespace {
 
@@ -13,12 +17,6 @@ constexpr uint32_t kDots[HueCount] = {0xE5484D, 0xF08A3C, 0xF2CB3D, 0x46B46A, 0x
 constexpr size_t kMaxScreenCopies = 300;
 constexpr size_t kMaxHistory = 20;
 
-D2D1_COLOR_F rgb(uint32_t c, float a = 1) {
-    return {((c >> 16) & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, (c & 255) / 255.0f, a};
-}
-// Colors follow the taskbar, see loadTheme().
-uint32_t cBg = 0x1C1C1C, cTile = 0x292929, cSel = 0x404040, cText = 0xFFFFFF, cDim = 0x9E9E9E, cWarn = 0xF2A56B;
-bool cDark = true;
 
 uint32_t mix(uint32_t a, uint32_t b, float t) {
     auto m = [&](int s) { return uint32_t(std::lround(((a >> s) & 255) * (1 - t) + ((b >> s) & 255) * t)) << s; };
@@ -101,6 +99,7 @@ bool Picker::create(HINSTANCE inst, const std::wstring& cacheDir, const std::wst
     for (auto& u : readLines(dataDir + L"\\usage.txt"))   // <count><tab><path>
         if (size_t p = u.find(L'\t'); p != u.npos)
             if (int n = _wtoi(u.c_str()); n > 0) uses_[u.substr(p + 1)] = n;
+    if (auto done = readLines(dataDir + L"\\auto.txt"); !done.empty()) autoDone_ = done[0];
     for (auto& c : readLines(dataDir + L"\\colors.txt")) {   // <key> <hues> <accent>, all hexadecimal
         wchar_t* p = nullptr;
         uint64_t key = wcstoull(c.c_str(), &p, 16);
@@ -140,18 +139,29 @@ LRESULT CALLBACK Picker::wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 LRESULT Picker::handle(UINT m, WPARAM w, LPARAM l) {
     switch (m) {
         case WM_THUMBS: onThumbs(); return 0;
-        case WM_HOTKEY: toggle(nowMs()); return 0;
+        case WM_HOTKEY:
+            if (capturing_) { capturing_ = false; note_.clear(); rebuildSettings(); }   // the same hotkey again
+            else toggle(nowMs());
+            return 0;
         case WM_ACTIVATE:
             if (LOWORD(w) == WA_INACTIVE && visible_) hide(false);   // click outside
             return 0;
         case WM_KEYDOWN:
+            if (eatChar_ && (l & (1 << 30))) return 0;   // captured key is still held
+            eatChar_ = false;
+            if (w == VK_RETURN && (l & (1 << 30))) return 0;   // holding Enter must not pick on the next page
+            if (capturing_) { captureHotkey(w); return 0; }
+            if (settings_ && !(w == VK_OEM_COMMA && ctrlDown())) { settingsKey(w); return 0; }
             if (w != VK_SPACE) onKey(w);
             else if (!(l & (1 << 30)) && (filter_.empty() || !typing_)) startPreview(sel_);   // not for key repeats
             return 0;
         case WM_KEYUP: if (w == VK_SPACE && !previewMouse_) endPreview(); return 0;
-        case WM_CHAR: onChar(wchar_t(w)); return 0;
+        case WM_CHAR: if (!eatChar_) onChar(wchar_t(w)); return 0;
         // Alt alone or Alt+key must neither beep nor open a menu.
-        case WM_SYSKEYDOWN: if (w == VK_F4) hide(true); return 0;
+        case WM_SYSKEYDOWN:
+            if (w == VK_F4) hide(true);
+            else if (capturing_) captureHotkey(w);
+            return 0;
         case WM_SYSKEYUP:
         case WM_SYSCHAR: return 0;
         case WM_MOUSEMOVE: {
@@ -214,6 +224,7 @@ LRESULT Picker::handle(UINT m, WPARAM w, LPARAM l) {
             if (previewMouse_) endPreview();
             return 0;
         case WM_MOUSEWHEEL: {
+            if (settings_) return 0;
             POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
             ScreenToClient(hwnd_, &p);
             bool size = GET_KEYSTATE_WPARAM(w) & MK_CONTROL, tabs = p.y >= lay_.searchH && p.y < lay_.headH && !tabs_.empty();
@@ -241,11 +252,14 @@ LRESULT Picker::handle(UINT m, WPARAM w, LPARAM l) {
         }
         case WM_TIMER:
             if (w == kRetryTimer) { KillTimer(hwnd_, kRetryTimer); requestThumbs(); }
+            if (w == kAutoTimer) autoCheck();
             if (w == kColorTimer) { KillTimer(hwnd_, kColorTimer); saveColors(); }
             return 0;
         case WM_SETTINGCHANGE:
             if (l && !wcscmp(reinterpret_cast<const wchar_t*>(l), L"ImmersiveColorSet")) { loadTheme(); light_.Reset(); invalidate(); }
             return 0;
+        case WM_TIMECHANGE: autoCheck(); return 0;
+        case WM_POWERBROADCAST: if (w == PBT_APMRESUMEAUTOMATIC) autoCheck(); return TRUE;
         case WM_DISPLAYCHANGE: endPreview(); prefetchAll(); return 0;
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: ValidateRect(hwnd_, nullptr); invalidate(); return 0;
@@ -340,6 +354,8 @@ void Picker::hide(bool restoreFocus) {
     preview_ = nullptr;
     visible_ = false;
     dirty_ = false;
+    capturing_ = eatChar_ = false;
+    chooseFor_ = 0;
     ShowWindow(hwnd_, SW_HIDE);
     if (restoreFocus && prevFg_ && IsWindowVisible(prevFg_) && GetForegroundWindow() != prevFg_) SetForegroundWindow(prevFg_);
 
@@ -357,6 +373,7 @@ void Picker::hide(bool restoreFocus) {
 
     // Prepare the next opening and free everything it does not need.
     status_.clear();
+    openSettings(false);
     if (resort_) sortItems();
     if (resort_ || !filter_.empty() || !tab_.empty() || hue_ >= 0) {   // the next opening shows everything again
         filter_.clear();
@@ -369,6 +386,7 @@ void Picker::hide(bool restoreFocus) {
     releaseThumbs(false);
     if (gfx_) gfx_.trim();
     HeapCompact(GetProcessHeap(), 0);
+    autoCheck();   // may have become due while the window was open
 }
 
 // ---------------------------------------------------------------- Layout
@@ -451,6 +469,7 @@ Picker::Layout Picker::computeLayout(const MONITORINFO& mi, UINT dpi) const {
     l.w = 2 * l.pad + width;
     l.viewH = l.rows * l.rowH;
     l.h = l.headH + l.pad + l.viewH;
+    if (settings_) l.h = std::max(l.h, l.headH + px(8 * 40 + 70));   // room for all settings
     return l;
 }
 
@@ -478,6 +497,7 @@ void Picker::applyLayout(const Layout& l) {
         fmt(13, DWRITE_TEXT_ALIGNMENT_TRAILING, fInfo_);
         releaseThumbs(true);
         for (auto& t : tabs_) t.text.Reset();
+        for (auto& c : cells_) c.layout.Reset();
     }
     if (sizeChanged) {
         for (auto& it : items_) {   // the old thumbnail is shown stretched until the new one is there
@@ -530,6 +550,11 @@ int Picker::overButton(POINT p) const {
     auto in = [&](const D2D1_RECT_F& r) { return p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom; };
     for (int b = FolderBtn; b < BtnCount; ++b)
         if (in(btn_[b])) return b;
+    if (settings_) {
+        for (size_t i = 0; i < cells_.size(); ++i)
+            if (cells_[i].kind != Fixed && in(cells_[i].rc)) return CellBtn + int(i);
+        return NoBtn;
+    }
     for (size_t i = 0; i < dots_.size(); ++i)
         if (in(dotRc_[i])) return DotBtn + int(i);
     for (size_t i = 0; i < tabs_.size(); ++i)
@@ -559,6 +584,12 @@ void Picker::click(int b) {
     if (b == RandomBtn) pickRandom(false);
     if (b == UndoBtn) undo();
     if (b == SortBtn) changeSort();
+    if (b == GearBtn) openSettings(!settings_);
+    if (b >= CellBtn && b < DotBtn) {
+        const Cell& c = cells_[size_t(b - CellBtn)];
+        focusRow_ = -1;
+        activate(c.id, c.value);
+    }
     if (b >= TabBtn) setTab(tabs_[size_t(b - TabBtn)].name);
     else if (b >= DotBtn) setHue(dots_[size_t(b - DotBtn)]);
 }
@@ -608,10 +639,6 @@ void Picker::changeSort() {
     if (onSort) onSort(sort_);
 }
 
-void Picker::setColorLight(bool on) {
-    colorLight_ = on;
-    invalidate();
-}
 
 // Highlight color: the strongest color of the picture, bright enough to stand out from the background.
 uint32_t Picker::ringColor(const Item* it) const {
@@ -645,6 +672,7 @@ void Picker::saveColors() {
 }
 
 int Picker::hitTest(POINT p) const {
+    if (settings_) return -1;
     int top = lay_.headH + lay_.pad / 2;
     if (p.y < top || p.x < lay_.pad || p.y >= top + lay_.viewH) return -1;
     int c = (p.x - lay_.pad) / (lay_.tileW + lay_.gap), cx = (p.x - lay_.pad) % (lay_.tileW + lay_.gap);
@@ -710,6 +738,7 @@ void Picker::setFiles(std::vector<FileEntry> files, std::wstring folder) {
     if (visible_ && !switched) select(s, true);
     else selectCurrent();
     prefetchAll();
+    autoCheck();
 }
 
 void Picker::sortItems() {
@@ -908,24 +937,36 @@ void Picker::pick(int i) {
         setStatus(tr(L"This file is not a readable picture", L"Diese Datei ist kein lesbares Bild"));
         return;
     }
-    std::wstring path = pool_.screenCopy(view_[i]->f.key, screen_.cx, screen_.cy);
-    if (path.empty()) path = view_[i]->f.path;
-    // Remember the old one for undo. Windows overwrites TranscodedWallpaper itself, so that one cannot be restored.
-    const wchar_t* old = wcsrchr(wallpaper_.c_str(), L'\\');
-    if (old && _wcsicmp(old + 1, L"TranscodedWallpaper") && _wcsicmp(wallpaper_.c_str(), path.c_str()) && current_ != view_[i]->f.key) {
-        history_.push_back(wallpaper_);
-        if (history_.size() > kMaxHistory) history_.erase(history_.begin());
-        if (onSave) onSave(dataDir + L"\\history.txt", history_);
-    }
-    std::wstring original = toLower(view_[i]->f.path);
-    view_[i]->uses = ++uses_[original];
+    if (chooseFor_) { chosen(view_[i]->f.path); return; }
+    std::wstring original = view_[i]->f.path;
+    view_[i]->uses = ++uses_[toLower(original)];
     if (sort_ == Sort::Used) resort_ = true;
     std::vector<std::wstring> lines;
     for (auto& [p, n] : uses_) lines.push_back(std::to_wstring(n) + L"\t" + p);
     if (onSave) onSave(dataDir + L"\\usage.txt", std::move(lines));
-    setCurrent(path);
+    std::wstring path = remember(original, view_[i]->f.key);
+    autoDone();   // the user's choice stays until the next automatic change
     hide(true);
     if (onPick) onPick(path);
+}
+
+std::wstring Picker::remember(const std::wstring& original, uint64_t key) {
+    std::wstring path = key ? pool_.screenCopy(key, screen_.cx, screen_.cy) : L"";
+    if (path.empty()) path = original;
+    // Remember the old one for undo. Windows overwrites TranscodedWallpaper itself, so that one cannot be restored.
+    const wchar_t* old = wcsrchr(wallpaper_.c_str(), L'\\');
+    if (old && _wcsicmp(old + 1, L"TranscodedWallpaper") && _wcsicmp(wallpaper_.c_str(), path.c_str()) && (!key || current_ != key)) {
+        history_.push_back(wallpaper_);
+        if (history_.size() > kMaxHistory) history_.erase(history_.begin());
+        if (onSave) onSave(dataDir + L"\\history.txt", history_);
+    }
+    setCurrent(path);
+    return path;
+}
+
+size_t Picker::randomIndex(size_t n) {
+    static std::mt19937 rng{std::random_device{}()};
+    return std::uniform_int_distribution<size_t>(0, n - 1)(rng);
 }
 
 // The window stays open, so several steps back are possible.
@@ -943,6 +984,7 @@ void Picker::undo() {
         return;
     }
     setCurrent(path);
+    autoDone();
     selectCurrent();
     undoA_ = 0;
     if (onPick) onPick(path);
@@ -956,8 +998,7 @@ void Picker::pickRandom(bool favorites) {
         if (favorites) setStatus(tr(L"No other favorites (Ctrl+F)", L"Keine weiteren Favoriten (Strg+F)"));
         return;
     }
-    static std::mt19937 rng{std::random_device{}()};
-    int i = ok[std::uniform_int_distribution<size_t>(0, ok.size() - 1)(rng)];
+    int i = ok[randomIndex(ok.size())];
     select(i);
     pick(i);
 }
@@ -990,7 +1031,7 @@ LRESULT CALLBACK Picker::previewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 void Picker::startPreview(int i) {
-    if (!visible_ || i < 0 || i >= int(view_.size())) return;
+    if (!visible_ || settings_ || i < 0 || i >= int(view_.size())) return;
     if (view_[i]->state == State::Broken) {
         setStatus(tr(L"This file is not a readable picture", L"Diese Datei ist kein lesbares Bild"));
         return;
@@ -1059,6 +1100,7 @@ void Picker::onKey(WPARAM vk) {
     switch (vk) {
         case VK_ESCAPE:
             if (previewing_) endPreview();
+            else if (chooseFor_) openSettings(true);
             else hide(true);
             break;
         case VK_RETURN: pick(sel_); break;
@@ -1088,6 +1130,9 @@ void Picker::onKey(WPARAM vk) {
         case 'S':
             if (ctrlDown()) changeSort();
             break;
+        case VK_OEM_COMMA:
+            if (ctrlDown()) openSettings(!settings_);
+            break;
         case VK_TAB: nextTab(GetKeyState(VK_SHIFT) < 0 ? -1 : 1); break;
         case VK_OEM_PLUS:
         case VK_ADD:
@@ -1106,6 +1151,10 @@ void Picker::onKey(WPARAM vk) {
 }
 
 void Picker::onChar(wchar_t c) {
+    if (settings_) {
+        if (c <= L' ' || c == 0x7F) return;
+        openSettings(false);   // start searching right away
+    }
     if (c == L' ' && !typing_) return;   // this Space is the preview key
     if (c == 0x7F) {   // Ctrl+Backspace: delete the last word
         while (!filter_.empty() && filter_.back() == L' ') filter_.pop_back();
@@ -1243,6 +1292,7 @@ void Picker::render(UINT sync) {
     step(lampA_, lampOn_ ? 1.0f : 0.0f, 180);
     step(checkA_, 1, 260);
     step(undoA_, 1, 320);
+    step(settingsA_, 1, 140);
     step(labelA_, 1, 160);
     if (visible_ && openMs_ < 300) {   // last picture is in place after 224 ms
         openMs_ += animate_ ? dt * 1000 : 300;
@@ -1274,13 +1324,28 @@ void Picker::render(UINT sync) {
 }
 
 void Picker::draw(ID2D1DeviceContext* dc) {
-    const auto& l = lay_;
     auto* b = brush_.Get();
     auto color = [&](uint32_t c, float a = 1) { b->SetColor(rgb(c, a)); return b; };
     dc->SetTransform(D2D1::Matrix3x2F::Identity());
     dc->Clear(rgb(cBg));
+    if (settings_) drawSettings(dc);
+    else drawGrid(dc);
+    drawHeader(dc);
+    drawTip(dc);
 
-    // Grid
+    // Punch out the window corners
+    if (!corners_) buildCorners();
+    if (corners_) {
+        dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+        dc->FillGeometry(corners_.Get(), color(0, 0));
+        dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+    }
+}
+
+void Picker::drawGrid(ID2D1DeviceContext* dc) {
+    const auto& l = lay_;
+    auto* b = brush_.Get();
+    auto color = [&](uint32_t c, float a = 1) { b->SetColor(rgb(c, a)); return b; };
     float top = float(l.headH + l.pad / 2), r = 8 * l.s;
     float sc = std::round(scroll_);
     // Show whole rows only, no cut-off strip of the next one.
@@ -1366,10 +1431,16 @@ void Picker::draw(ID2D1DeviceContext* dc) {
         dc->FillRoundedRectangle({{x, y, x + 3 * l.s, y + len}, 1.5f * l.s, 1.5f * l.s}, color(cDim, 0.6f));
     }
     dc->PopAxisAlignedClip();
+}
 
-    // Search bar
-    dc->FillRectangle({0, 0, float(l.w), float(l.headH)}, color(cBg));
-    drawBar(dc);
+// Search bar and buttons
+void Picker::drawHeader(ID2D1DeviceContext* dc) {
+    const auto& l = lay_;
+    auto* b = brush_.Get();
+    auto color = [&](uint32_t c, float a = 1) { b->SetColor(rgb(c, a)); return b; };
+    dc->FillRectangle({0, 0, float(l.w), float(settings_ ? l.searchH : l.headH)}, color(cBg));
+    if (settings_) btn_[SizeBtn] = btn_[SortBtn] = {};
+    else drawBar(dc);
     float cy = l.searchH / 2.0f;
     icons_.draw(dc, Icon::Search, l.pad + 10 * l.s, cy, 19 * l.s, color(cDim));
 
@@ -1387,6 +1458,11 @@ void Picker::draw(ID2D1DeviceContext* dc) {
         fw = std::min(std::ceil(m.width), 200 * l.s);
     }
     float bh = 32 * l.s, right = float(l.w - l.pad);
+    auto& gear = btn_[GearBtn] = {right - 36 * l.s, cy - bh / 2, right, cy + bh / 2};
+    if (settings_ || hotA_[GearBtn] > 0) dc->FillRoundedRectangle({gear, 6 * l.s, 6 * l.s}, color(cSel, settings_ ? 1 : hotA_[GearBtn]));
+    icons_.draw(dc, Icon::Gear, (gear.left + gear.right) / 2, cy, 18 * l.s, color(cText, 0.9f), 2, false, D2D1::Matrix3x2F::Identity(),
+                settings_ ? 60 * easeOut(settingsA_) : 0);
+    right = gear.left - 8 * l.s;
     auto& folderBtn = btn_[FolderBtn];
     folderBtn = {right - fw - 44 * l.s, cy - bh / 2, right, cy + bh / 2};
     dc->FillRoundedRectangle({folderBtn, 6 * l.s, 6 * l.s}, color(mix(cTile, cSel, hotA_[FolderBtn])));
@@ -1411,8 +1487,10 @@ void Picker::draw(ID2D1DeviceContext* dc) {
     D2D1_RECT_F box{tx, 0, std::max(tx, right - infoW), float(l.searchH)};
     float caret = tx;
     if (filter_.empty()) {
-        const wchar_t* hint = tr(L"Search", L"Suchen");
-        dc->DrawText(hint, UINT32(wcslen(hint)), fSearch_.Get(), {box.left + 4 * l.s, box.top, box.right, box.bottom}, color(cDim, 0.8f));
+        const wchar_t* hint = chooseFor_ == 1   ? tr(L"Choose the picture for the day", L"Wähle das Bild für den Tag")
+                              : chooseFor_ == 2 ? tr(L"Choose the picture for the night", L"Wähle das Bild für die Nacht")
+                                                : tr(L"Search", L"Suchen");
+        dc->DrawText(hint, UINT32(wcslen(hint)), fSearch_.Get(), {box.left + 4 * l.s, box.top, box.right, box.bottom}, chooseFor_ ? color(cText) : color(cDim, 0.8f));
     } else {
         ComPtr<IDWriteTextLayout> t;
         dw_->CreateTextLayout(filter_.c_str(), UINT32(filter_.size()), fSearch_.Get(), box.right - box.left, float(l.searchH), &t);
@@ -1428,16 +1506,6 @@ void Picker::draw(ID2D1DeviceContext* dc) {
     if (!status_.empty())
         dc->DrawText(status_.c_str(), UINT32(status_.size()), fInfo_.Get(), D2D1_RECT_F{right - infoW, 0, right, float(l.searchH)},
                      color(cWarn));
-
-    drawTip(dc);
-
-    // Punch out the window corners
-    if (!corners_) buildCorners();
-    if (corners_) {
-        dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-        dc->FillGeometry(corners_.Get(), color(0, 0));
-        dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-    }
 }
 
 // Second row: tabs on the left; colors, order and picture size on the right.
@@ -1536,8 +1604,11 @@ void Picker::drawTip(ID2D1DeviceContext* dc) {
                                                        tr(L"Blue", L"Blau"), tr(L"Purple", L"Lila"), tr(L"Pink", L"Rosa"), tr(L"Little color", L"Wenig Farbe")};
         own = (dots_[i] == hue_ ? tr(L"All colors", L"Alle Farben") : names[dots_[i]]) + std::wstring(tr(L"   Ctrl+", L"   Strg+")) + std::to_wstring(i + 1);
         text = own.c_str();
+    } else if (hot_ >= CellBtn) {
+        return;
     } else if (hot_) {
         at = btn_[hot_];
+        if (hot_ == GearBtn) text = tr(L"Settings   Ctrl+comma", L"Einstellungen   Strg+Komma");
         if (hot_ == SortBtn) text = tr(L"Change order   Ctrl+S", L"Reihenfolge ändern   Strg+S");
         if (hot_ == SizeBtn) text = tr(L"Picture size   Ctrl+mouse wheel", L"Bildgröße   Strg+Mausrad");
         if (hot_ == FolderBtn) text = tr(L"Choose folder   Ctrl+O", L"Ordner wählen   Strg+O");
