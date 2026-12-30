@@ -13,10 +13,11 @@
   <a href="https://github.com/Iam-Georg/wallblink/releases/latest"><b>Download</b></a> ·
   <a href="#keys">Keys</a> ·
   <a href="#configuration">Configuration</a> ·
+  <a href="CHANGELOG.md">What's new</a> ·
   <a href="#build-it-yourself">Build it yourself</a>
 </p>
 
-![The Wallblink window: a search bar and a grid of wallpapers](docs/screenshot.png)
+![Press Win+Y, filter by color, type a name, press Enter: the wallpaper changes](docs/demo.gif)
 
 ## Features
 
@@ -74,6 +75,8 @@ To start it with Windows, right-click the tray icon and choose **Start with Wind
 A check mark shows the wallpaper that is currently set. While you type a search, Space is a normal space; press an arrow key first to use it for the preview.
 
 ### With the mouse
+
+![The Wallblink window: a search bar and a grid of wallpapers](docs/screenshot.png)
 
 - Buttons in the top bar: previous wallpaper, random picture, show or hide the file names, choose a folder, settings.
 - Below them: a tab for each subfolder (the wheel switches, too), color dots, order, and a slider for the picture size.
