@@ -16,7 +16,7 @@ public:
 
     std::function<void(const std::wstring& path)> onPick;   // original or prepared copy
     std::function<void()> onChooseFolder;      // Ctrl+O
-    std::function<void(UINT msg)> onMessage;   // WM_APP+10 and above
+    std::function<void(UINT msg, WPARAM w)> onMessage;   // WM_APP+10 and above
     std::function<void(const std::wstring& file, std::vector<std::wstring> lines)> onSave;   // write in the background
     std::function<bool()> motion;              // are animations wanted? Asked each time the window opens
     std::function<void(bool show)> onNames;    // file names were switched on or off
@@ -24,6 +24,8 @@ public:
     std::function<void(int)> onColumns;
     std::function<void(std::wstring key, std::wstring value)> onSetting;   // changed on the settings page
     std::function<void(bool on)> onAutostart;
+    std::function<void()> onUpdate;            // "Restart to update" was clicked
+    bool canUpdate = true;                     // false hides the setting
     std::wstring dataDir;                      // favorites.txt, history.txt, usage.txt, colors.txt and auto.txt are kept here
     std::wstring starterDir;                   // folder of the built-in pictures, shown under a friendly name
 
@@ -41,6 +43,7 @@ public:
     void toggleNames();
     void setSort(Sort s);
     void setColumns(int n);
+    void setUpdate(std::wstring version);   // this version is ready to install, empty = none
     void setConfig(const Config& c);   // at the start and after each change of the file
 
     // Message loop; sleeps completely when idle.
@@ -90,7 +93,7 @@ private:
     void scrollTo(float y, bool snap);
     float maxScroll() const;
     int hitTest(POINT p) const;
-    enum Btn { NoBtn, FolderBtn, NamesBtn, RandomBtn, UndoBtn, SortBtn, SizeBtn, GearBtn, BtnCount, CellBtn = 20, DotBtn = 100, TabBtn = 200 };   // everything but the pictures
+    enum Btn { NoBtn, FolderBtn, NamesBtn, RandomBtn, UndoBtn, SortBtn, SizeBtn, GearBtn, UpdateBtn, BtnCount, CellBtn = 20, DotBtn = 100, TabBtn = 200 };   // everything but the pictures
     enum Part { NoPart, StarPart, EyePart };   // on a picture
     int overButton(POINT p) const;   // Btn, CellBtn + index in cells_, DotBtn + index in dots_ or TabBtn + index in tabs_
     Part overPart(POINT p, int viewIndex) const;
@@ -157,6 +160,9 @@ private:
     void drawSettings(ID2D1DeviceContext* dc);
     void chooseDayNight(int which);
     void chosen(const std::wstring& path);
+    void startUpdate();
+    std::wstring update_;        // version that is ready
+    bool updating_ = false;
     Config cfg_;                 // as shown on the page
     bool configured_ = false;
     bool settings_ = false;      // the page is open

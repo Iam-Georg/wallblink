@@ -35,6 +35,9 @@ const char kDefault[] =
     "day_start = 07:00\r\n"
     "night_start = 19:00\r\n"
     "\r\n"
+    "# Look for a new version on GitHub at the start: on or off\r\n"
+    "updates = on\r\n"
+    "\r\n"
     "# Highlight and light around the mouse: color (of the picture) or white\r\n"
     "light = color\r\n"
     "\r\n"
@@ -223,6 +226,7 @@ Config loadConfig(const std::wstring& file) {
         else if (k == L"night_picture") c.nightPicture = v;
         else if (k == L"day_start") c.dayStart = parseTime(v, c.dayStart);
         else if (k == L"night_start") c.nightStart = parseTime(v, c.nightStart);
+        else if (k == L"updates") c.updates = lower(v) != L"off";
         else if (k == L"light") c.colorLight = lower(v) != L"white";
         else if (k == L"animations") c.motion = lower(v) == L"on" ? Motion::On : lower(v) == L"off" ? Motion::Off : Motion::System;
         else if (k == L"renderer") c.gpu = lower(v) == L"gpu";

@@ -6,7 +6,7 @@
 
 namespace {
 
-enum Row { RowChange, RowFrom, RowDay, RowNight, RowStart, RowHotkey, RowLight, RowMotion, RowRenderer };
+enum Row { RowChange, RowFrom, RowDay, RowNight, RowStart, RowHotkey, RowLight, RowMotion, RowRenderer, RowUpdates };
 constexpr int kTimeStep = 30, kDayMinutes = 24 * 60;
 constexpr DWORD kRetryMs = 60'000, kLongestWaitMs = 3'600'000;
 
@@ -198,6 +198,11 @@ void Picker::rebuildSettings() {
     row(tr(L"Start with Windows", L"Mit Windows starten"));
     cell(RowStart, 0, tr(L"Off", L"Aus"), !autostart_);
     cell(RowStart, 1, tr(L"On", L"An"), autostart_);
+    if (canUpdate) {
+        row(tr(L"Look for updates", L"Nach Updates suchen"));
+        cell(RowUpdates, 0, tr(L"Off", L"Aus"), !c.updates);
+        cell(RowUpdates, 1, tr(L"On", L"An"), c.updates);
+    }
     row(tr(L"Hotkey", L"Tastenkürzel"));
     cell(RowHotkey, 0, capturing_ ? tr(L"Press the new keys\x2026", L"Neue Tasten drücken\x2026") : hotkeyLabel(c.hotkeyText), capturing_, Button);
     row(tr(L"Light around the mouse", L"Licht um die Maus"));
@@ -246,6 +251,10 @@ void Picker::activate(int id, int value) {
         case RowStart:
             autostart_ = value == 1;
             if (onAutostart) onAutostart(autostart_);
+            break;
+        case RowUpdates:
+            c.updates = value == 1;
+            save(L"updates", value ? L"on" : L"off");
             break;
         case RowHotkey: capturing_ = !capturing_; break;
         case RowLight:

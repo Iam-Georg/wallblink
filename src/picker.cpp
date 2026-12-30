@@ -266,7 +266,7 @@ LRESULT Picker::handle(UINT m, WPARAM w, LPARAM l) {
         case WM_DPICHANGED: return 0;   // the size is computed when showing the window
         case WM_CLOSE: PostQuitMessage(0); return 0;
     }
-    if (m >= WM_APP + 10 && m < WM_APP + 100 && onMessage) { onMessage(m); return 0; }
+    if (m >= WM_APP + 10 && m < WM_APP + 100 && onMessage) { onMessage(m, w); return 0; }
     return DefWindowProcW(hwnd_, m, w, l);
 }
 
@@ -469,7 +469,7 @@ Picker::Layout Picker::computeLayout(const MONITORINFO& mi, UINT dpi) const {
     l.w = 2 * l.pad + width;
     l.viewH = l.rows * l.rowH;
     l.h = l.headH + l.pad + l.viewH;
-    if (settings_) l.h = std::max(l.h, l.headH + px(8 * 40 + 70));   // room for all settings
+    if (settings_) l.h = std::max(l.h, l.headH + px(9 * 40 + 70));   // room for all settings
     return l;
 }
 
@@ -585,6 +585,7 @@ void Picker::click(int b) {
     if (b == UndoBtn) undo();
     if (b == SortBtn) changeSort();
     if (b == GearBtn) openSettings(!settings_);
+    if (b == UpdateBtn) startUpdate();
     if (b >= CellBtn && b < DotBtn) {
         const Cell& c = cells_[size_t(b - CellBtn)];
         focusRow_ = -1;
@@ -595,6 +596,19 @@ void Picker::click(int b) {
 }
 
 // ---------------------------------------------------------------- Tabs, colors, order
+
+void Picker::setUpdate(std::wstring version) {
+    update_ = std::move(version);
+    updating_ = false;
+    invalidate();
+}
+
+void Picker::startUpdate() {
+    if (update_.empty() || updating_ || !cfg_.updates) return;
+    updating_ = true;
+    invalidate();
+    if (onUpdate) onUpdate();
+}
 
 void Picker::refilter() {
     applyFilter(true);
@@ -1121,6 +1135,9 @@ void Picker::onKey(WPARAM vk) {
         case 'F':
             if (ctrlDown()) toggleFavorite(sel_);
             break;
+        case 'U':
+            if (ctrlDown()) startUpdate();
+            break;
         case 'N':
             if (ctrlDown()) toggleNames();
             break;
@@ -1481,6 +1498,20 @@ void Picker::drawHeader(ID2D1DeviceContext* dc) {
                     18 * l.s, color(cText, on ? 0.9f : 0.35f), 2, false, D2D1::Matrix3x2F::Identity(),
                     k == UndoBtn ? -120 * (1 - easeOut(undoA_)) : 0);
     }
+    // Only there while a new version is waiting
+    btn_[UpdateBtn] = {};
+    if (!update_.empty() && cfg_.updates) {
+        const wchar_t* text = updating_ ? tr(L"Updating\x2026", L"Wird aktualisiert\x2026") : tr(L"Restart to update", L"Neu starten und aktualisieren");
+        ComPtr<IDWriteTextLayout> t;
+        DWRITE_TEXT_METRICS m{};
+        if (l.cols >= 3) dw_->CreateTextLayout(text, UINT32(wcslen(text)), fInfo_.Get(), 300 * l.s, bh, &t);   // otherwise only the icon
+        if (t) { t->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); t->GetMetrics(&m); }
+        auto& rc = btn_[UpdateBtn] = {right - (t ? std::ceil(m.width) + 46 * l.s : 36 * l.s), cy - bh / 2, right, cy + bh / 2};
+        dc->FillRoundedRectangle({rc, 6 * l.s, 6 * l.s}, color(cText, updating_ ? 0.6f : 0.88f + 0.12f * hotA_[UpdateBtn]));
+        icons_.draw(dc, Icon::Update, rc.left + 18 * l.s, cy, 16 * l.s, color(cBg), 2.2f);
+        if (t) dc->DrawTextLayout({rc.left + 33 * l.s, rc.top}, t.Get(), color(cBg));
+        right = rc.left - 8 * l.s;
+    }
     right -= 8 * l.s;
 
     float tx = l.pad + 30 * l.s, infoW = std::min(230 * l.s, l.w * 0.25f);
@@ -1608,6 +1639,10 @@ void Picker::drawTip(ID2D1DeviceContext* dc) {
         return;
     } else if (hot_) {
         at = btn_[hot_];
+        if (hot_ == UpdateBtn) {
+            own = L"Wallblink " + update_ + tr(L" is ready   Ctrl+U", L" ist bereit   Strg+U");
+            text = own.c_str();
+        }
         if (hot_ == GearBtn) text = tr(L"Settings   Ctrl+comma", L"Einstellungen   Strg+Komma");
         if (hot_ == SortBtn) text = tr(L"Change order   Ctrl+S", L"Reihenfolge ändern   Strg+S");
         if (hot_ == SizeBtn) text = tr(L"Picture size   Ctrl+mouse wheel", L"Bildgröße   Strg+Mausrad");

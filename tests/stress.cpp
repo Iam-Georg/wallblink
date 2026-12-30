@@ -103,6 +103,10 @@ int wmain(int argc, wchar_t** argv) {
             }
             if (r() % 2) PostMessageW(h, WM_TIMECHANGE, 0, 0);
         }
+        if (r() % 40 == 0) {   // an update is ready; with --dry-run installing it always fails
+            PostMessageW(h, WM_APP + 14, 9 << 20, 0);
+            if (r() % 2) PostMessageW(h, WM_LBUTTONUP, 0, MAKELPARAM(745, 29));
+        }
         if (k < 8) { PostMessageW(h, IsWindowVisible(h) ? WM_KEYDOWN : WM_APP + 12, IsWindowVisible(h) ? VK_ESCAPE : 0, 0); ++toggles; }
         else if (k < 55) PostMessageW(h, WM_KEYDOWN, nav[r() % 8], 0);
         else if (k < 70) PostMessageW(h, WM_CHAR, L"s123450 \b\b\x7f"[r() % 11], 0);

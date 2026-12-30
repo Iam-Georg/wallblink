@@ -34,7 +34,8 @@
 - **Changes by itself, if you like.** A new picture at every start or every day, or one for the day and one for the night. Never while a game is in full screen.
 - **Smooth.** Short animations that never make you wait. They can be switched off.
 - **Fits in.** Takes its color from your taskbar, and the window is only as tall as your pictures need.
-- **Always up to date.** New, changed and deleted pictures show up by themselves.
+- **Notices new pictures.** New, changed and deleted pictures show up by themselves.
+- **Updates with one click.** When a new version is ready, **Restart to update** appears at the top.
 - **Safe with your pictures.** Originals are only ever read, never changed or deleted.
 - **Leaves games alone.** The hotkey uses the official `RegisterHotKey` function. No keyboard hooks, and it never touches other programs.
 
@@ -70,6 +71,7 @@ To start it with Windows, right-click the tray icon and choose **Start with Wind
 | <kbd>Ctrl</kbd>+<kbd>N</kbd> | Show or hide the file names |
 | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Choose another folder |
 | <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
+| <kbd>Ctrl</kbd>+<kbd>U</kbd> | Restart to update (only when a new version is ready) |
 | <kbd>Esc</kbd> or click outside | Close without changing anything |
 
 A check mark shows the wallpaper that is currently set. While you type a search, Space is a normal space; press an arrow key first to use it for the preview.
@@ -95,6 +97,12 @@ Click the gear at the top right or press <kbd>Ctrl</kbd>+<kbd>,</kbd>. To change
 - **Day and night:** two pictures of your choice that switch at the times you set.
 
 A picture you pick yourself stays until the next change. While a game or another app is in full screen, Wallblink waits. It has to be running for this, so turn on **Start with Windows**.
+
+### Updates
+
+When it starts, Wallblink looks for a newer version on GitHub, downloads it and compares its checksum. Only then does **Restart to update** appear. A click replaces the .exe and opens the window again. If the new version does not start, the old one stays.
+
+This is the only time Wallblink uses the internet, and it sends no information about you or your pictures. You can turn it off with **Look for updates** in the settings.
 
 ### Config file
 
@@ -126,6 +134,9 @@ day_picture =
 night_picture =
 day_start = 07:00
 night_start = 19:00
+
+# Look for a new version on GitHub at the start: on or off
+updates = on
 
 # Highlight and light around the mouse: color (of the picture) or white
 light = color
@@ -165,6 +176,7 @@ Not tested yet: several monitors, display scaling other than 100 %, and Windows 
 - The window is created once and stays ready, so opening it only has to draw one frame.
 - The starter pictures are drawn by code the first time they are needed, so they add almost nothing to the size of the .exe.
 - Pictures are decoded on background threads. The thread that draws the window never waits for them.
+- Looking for updates runs in a small helper process that ends when it is done, so the background process never uses the network.
 - Thumbnails and screen-sized copies are cached in `%LOCALAPPDATA%\Wallblink` and cleaned up when a picture disappears.
 
 ## Build it yourself

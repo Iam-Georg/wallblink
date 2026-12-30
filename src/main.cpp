@@ -3,11 +3,14 @@
 //   --data <dir>     different data directory (default: %LOCALAPPDATA%\Wallblink)
 //   --choose-folder  folder dialog (separate process, keeps the background process small)
 //   --quit           quits the running instance
+//   --check-update   looks for a new version (separate process, see update.h)
+//   --updated <pid>  started by the previous version after an update
 //   --dry-run        for tests: changes neither the wallpaper nor the autostart entry, only logs it
 #include "config.h"
 #include "picker.h"
 #include "starter.h"
 #include "tray.h"
+#include "update.h"
 #include <cstdarg>
 #include <cstdio>
 #include <shellapi.h>
@@ -31,20 +34,24 @@ void logf(const char* fmt, ...) {
     fclose(f);
 }
 
-static constexpr UINT WM_FILES = WM_APP + 10, WM_CONFIG = WM_APP + 11, WM_OPEN = WM_APP + 12, WM_NAMES = WM_APP + 13;
+static constexpr UINT WM_FILES = WM_APP + 10, WM_CONFIG = WM_APP + 11, WM_OPEN = WM_APP + 12, WM_NAMES = WM_APP + 13,
+                      WM_UPDATE = WM_APP + 14, WM_UPDATE_FAILED = WM_APP + 15;
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
-    std::wstring dataDir;
-    bool quit = false, choose = false, dry = false;
+    std::wstring dataDir, restartArgs;
+    bool quit = false, choose = false, dry = false, check = false;
+    DWORD updatedFrom = 0;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
-        if (a == L"--log") g_logOn = true;
+        if (a == L"--log") { g_logOn = true; restartArgs += L" --log"; }
+        else if (a == L"--check-update") check = true;
+        else if (a == L"--updated" && i + 1 < argc) updatedFrom = wcstoul(argv[++i], nullptr, 10);
         else if (a == L"--quit") quit = true;
         else if (a == L"--dry-run") dry = true;
         else if (a == L"--choose-folder") choose = true;
-        else if (a == L"--data" && i + 1 < argc) dataDir = argv[++i];
+        else if (a == L"--data" && i + 1 < argc) { dataDir = argv[++i]; restartArgs += L" --data \"" + dataDir + L"\""; }
     }
     LocalFree(argv);
 
@@ -70,6 +77,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             }
         return 0;
     }
+
+    if (check) { runUpdateCheck(dataDir, WM_UPDATE); return 0; }
+    if (updatedFrom) finishUpdate(dataDir, updatedFrom);
 
     // Single instance: a second start opens the existing window.
     HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\WallblinkSingleInstance");
@@ -120,6 +130,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             logf("autostart %d%s", on, dry ? " (dry run)" : "");
             if (!dry) setAutostart(on);
         });
+    };
+    picker.canUpdate = updatesSupported();
+    picker.onUpdate = [&, dry] {
+        actions.post([dry, dataDir, restartArgs, &picker] {
+            bool ok = !dry && installUpdate(dataDir, restartArgs);
+            PostMessageW(picker.hwnd(), ok ? WM_CLOSE : WM_UPDATE_FAILED, 0, 0);
+        });
+    };
+    auto checkForUpdate = [&, dry] {
+        if (cfg.updates && !dry && updatesSupported()) actions.post([dataDir] { startUpdateCheck(dataDir); });
     };
     if (!picker.create(inst, cacheDir, screenDir, cfg.gpu)) return 1;
     HWND hwnd = picker.hwnd();
@@ -206,9 +226,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             if (FAILED(hr)) tray.notify(tr(L"The picture could not be set as wallpaper.", L"Das Bild konnte nicht als Hintergrund gesetzt werden."));
         });
     };
-    picker.onMessage = [&](UINT m) {
+    picker.onMessage = [&](UINT m, WPARAM w) {
         if (m == WM_OPEN) {
             picker.show(nowMs());
+        } else if (m == WM_UPDATE) {
+            if (w > ownVersion()) picker.setUpdate(versionText(uint32_t(w)));
+        } else if (m == WM_UPDATE_FAILED) {
+            picker.setUpdate(L"");
+            picker.setStatus(tr(L"The update did not work.", L"Update hat nicht geklappt."));
         } else if (m == WM_NAMES) {
             picker.toggleNames();
         } else if (m == WM_FILES) {
@@ -218,10 +243,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         } else if (m == WM_CONFIG && !writing) {
             Config n = loadConfig(configFile);
             bool hk = n.hotkeyText != cfg.hotkeyText, dir = n.folder != cfg.folder, gpu = n.gpu != cfg.gpu;
+            bool look = n.updates && !cfg.updates;
             cfg = n;
             names = cfg.names;
             motion = cfg.motion;
             picker.setConfig(cfg);
+            if (look) checkForUpdate();
             if (hk) registerHotkey();
             if (gpu) picker.setHardware(cfg.gpu);
             if (dir) {
@@ -233,6 +260,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     };
     watcher.start(hwnd, WM_FILES, WM_CONFIG, dataDir, cfg.folder);
     actions.post(refreshAutostart);
+    checkForUpdate();
+    if (updatedFrom) PostMessageW(hwnd, WM_OPEN, 0, 0);
 
     int rc = picker.run();
     starterStop = true;

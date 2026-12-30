@@ -1,6 +1,16 @@
 # What's new in Wallblink
 
-To update, choose **Quit** in the tray menu, replace `Wallblink.exe` with the new one and start it. Your settings, favorites and pictures stay as they are.
+From 1.7.0 on, click **Restart to update** when it appears at the top of the window. To update an older version, choose **Quit** in the tray menu, replace `Wallblink.exe` with the new one and start it. Your settings, favorites and pictures stay as they are.
+
+## 1.7.0 (2026-12-30)
+
+**Updating now takes one click.**
+
+- **Restart to update.** When it starts, Wallblink looks for a new version, downloads it and checks it. A button then appears at the top of the window. Click it, and Wallblink opens again as the new version.
+- **Safe.** The new file is only used if its checksum is correct. If it does not start, the old version stays.
+- **Your choice.** Turn it off with **Look for updates** in the settings.
+
+You need to install this version by hand one last time.
 
 ## 1.6.0 (2026-12-30)
 

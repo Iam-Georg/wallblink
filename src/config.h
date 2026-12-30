@@ -27,6 +27,7 @@ struct Config {
     Change change = Change::Off;
     bool favoritesOnly = false;      // for Start and Daily
     std::wstring dayPicture, nightPicture;
+    bool updates = true;             // look for a new version at the start
     int dayStart = 7 * 60, nightStart = 19 * 60;   // minutes after midnight
 };
 
