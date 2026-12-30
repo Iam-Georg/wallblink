@@ -100,10 +100,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     std::atomic<Motion> motion{cfg.motion};
     picker.motion = [&] { return motionActive(motion); };
     picker.setNames(cfg.names);
+    picker.setSort(cfg.sort);
+    picker.setColumns(cfg.columns);
+    picker.setColorLight(cfg.colorLight);
+    // While own changes are still being written, the file is out of date. Writing it triggers another WM_CONFIG.
+    std::atomic<int> writing{0};
+    auto save = [&](std::function<void()> f) {
+        ++writing;
+        actions.post([&writing, f = std::move(f)] { f(); --writing; });
+    };
     picker.onNames = [&](bool show) {
         names = show;
-        actions.post([configFile, show] { writeNames(configFile, show); });
+        save([configFile, show] { writeNames(configFile, show); });
     };
+    picker.onSort = [&](Sort s) { save([configFile, s] { writeSort(configFile, s); }); };
+    picker.onColumns = [&](int n) { save([configFile, n] { writeColumns(configFile, n); }); };
     if (!picker.create(inst, cacheDir, screenDir, cfg.gpu)) return 1;
     HWND hwnd = picker.hwnd();
     actions.start();
@@ -197,13 +208,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             std::wstring f;
             auto files = watcher.takeFiles(f);
             picker.setFiles(std::move(files), f);
-        } else if (m == WM_CONFIG) {
+        } else if (m == WM_CONFIG && !writing) {
             Config n = loadConfig(configFile);
             bool hk = n.hotkeyText != cfg.hotkeyText, dir = n.folder != cfg.folder, gpu = n.gpu != cfg.gpu;
             cfg = n;
             names = cfg.names;
             motion = cfg.motion;
             picker.setNames(cfg.names);
+            picker.setSort(cfg.sort);
+            picker.setColumns(cfg.columns);
+            picker.setColorLight(cfg.colorLight);
             if (hk) registerHotkey();
             if (gpu) picker.setHardware(cfg.gpu);
             if (dir) {

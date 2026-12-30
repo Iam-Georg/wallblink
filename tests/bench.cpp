@@ -3,7 +3,7 @@
 //   bench open N [gap ms]   hotkey -> window visible, N runs
 //   bench fps ms            frame rate while scrolling with the mouse wheel
 //   bench do <steps...>  key:VK  ctrl:VK  text:abc  wheel:n  click:x,y  wait:ms  shot:file.png  hotkey  vis  pos:x,y
-//                           down:VK  up:VK  cshift:VK  rdown:x,y  rup  pv (is the preview visible?)  shotp:file.png (preview)
+//                           down:VK  up:VK  cshift:VK  rdown:x,y  rup  ldown:x,y  lup  pv (is the preview visible?)  shotp:file.png (preview)
 #include "../src/util.h"
 #include <algorithm>
 #include <cstdio>
@@ -209,12 +209,14 @@ int wmain(int argc, wchar_t** argv) {
             else if (a == L"rup") { INPUT in{}; in.type = INPUT_MOUSE; in.mi.dwFlags = MOUSEEVENTF_RIGHTUP; SendInput(1, &in, sizeof in); }
             else if (a == L"hotkey") { hotkeyDown(); hotkeyUp(); }
             else if (a == L"vis") printf("visible=%d foreground=%d\n", IsWindowVisible(wnd()), GetForegroundWindow() == wnd());
-            else if (a == L"pos" || a == L"click" || a == L"rdown") {   // relative to the window
+            else if (a == L"lup") { INPUT in{}; in.type = INPUT_MOUSE; in.mi.dwFlags = MOUSEEVENTF_LEFTUP; SendInput(1, &in, sizeof in); }
+            else if (a == L"pos" || a == L"click" || a == L"rdown" || a == L"ldown") {   // relative to the window
                 RECT r;
                 GetWindowRect(wnd(), &r);
                 int x = _wtoi(v.c_str()); if (x < 0) x += r.right - r.left; int y = _wtoi(v.substr(v.find(L',') + 1).c_str());
                 SetCursorPos(r.left + x, r.top + y);
                 Sleep(30);
+                if (a == L"ldown") { guard(); INPUT in{}; in.type = INPUT_MOUSE; in.mi.dwFlags = MOUSEEVENTF_LEFTDOWN; SendInput(1, &in, sizeof in); }
                 if (a == L"rdown") { INPUT in{}; in.type = INPUT_MOUSE; in.mi.dwFlags = MOUSEEVENTF_RIGHTDOWN; SendInput(1, &in, sizeof in); }
                 if (a == L"click") {
                     INPUT in[2]{};

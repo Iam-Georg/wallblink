@@ -5,14 +5,24 @@
 #include <shlwapi.h>
 #include <shobjidl.h>
 
-std::vector<FileEntry> scanFolder(const std::wstring& folder) {
-    std::vector<FileEntry> out;
+static constexpr int kMaxDepth = 8;
+static constexpr size_t kMaxPictures = 20000;   // in case someone chooses a whole drive
+
+static void scanInto(std::vector<FileEntry>& out, const std::wstring& folder, const std::wstring& tab, int depth, const std::wstring& skip,
+                     const std::function<bool()>& cancel) {
+    if (cancel()) return;
+    std::vector<std::wstring> subs;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileExW((folder + L"\\*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr,
                                 FIND_FIRST_EX_LARGE_FETCH);
-    if (h == INVALID_HANDLE_VALUE) return out;
+    if (h == INVALID_HANDLE_VALUE) return;
     do {
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            // Links could lead in circles.
+            constexpr DWORD no = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_REPARSE_POINT;
+            if (!(fd.dwFileAttributes & no) && wcscmp(fd.cFileName, L".") && wcscmp(fd.cFileName, L"..")) subs.push_back(fd.cFileName);
+            continue;
+        }
         const wchar_t* ext = PathFindExtensionW(fd.cFileName);
         static const wchar_t* const exts[] = {L".jpg", L".jpeg", L".png", L".bmp", L".webp"};
         if (std::none_of(std::begin(exts), std::end(exts), [&](auto e) { return !_wcsicmp(e, ext); })) continue;
@@ -22,12 +32,25 @@ std::vector<FileEntry> scanFolder(const std::wstring& folder) {
         e.key = fnv1a(e.path.data(), e.path.size() * sizeof(wchar_t));
         e.key = fnv1a(&fd.ftLastWriteTime, sizeof fd.ftLastWriteTime, e.key);
         e.key = fnv1a(&fd.nFileSizeLow, sizeof fd.nFileSizeLow, e.key);
+        e.tab = tab;
+        auto ticks = [](const FILETIME& t) { return uint64_t(t.dwHighDateTime) << 32 | t.dwLowDateTime; };
+        e.added = std::max(ticks(fd.ftCreationTime), ticks(fd.ftLastWriteTime));
         out.push_back(std::move(e));
-    } while (FindNextFileW(h, &fd));
+    } while (out.size() < kMaxPictures && FindNextFileW(h, &fd));
     FindClose(h);
+    if (depth >= kMaxDepth) return;
+    for (auto& s : subs) {
+        std::wstring path = folder + L"\\" + s;
+        if (out.size() < kMaxPictures && _wcsicmp(path.c_str(), skip.c_str())) scanInto(out, path, depth ? tab : s, depth + 1, skip, cancel);
+    }
+}
+
+std::vector<FileEntry> scanFolder(const std::wstring& folder, const std::wstring& skip, const std::function<bool()>& cancel) {
+    std::vector<FileEntry> out;
+    scanInto(out, folder, L"", 0, skip, cancel);
     std::sort(out.begin(), out.end(), [](auto& a, auto& b) {
         int c = StrCmpLogicalW(a.name.c_str(), b.name.c_str());
-        return c ? c < 0 : a.name < b.name;
+        return c ? c < 0 : a.name != b.name ? a.name < b.name : a.path < b.path;
     });
     return out;
 }

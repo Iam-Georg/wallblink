@@ -224,22 +224,21 @@ void ThumbPool::run() {
                     r.status = generate(wic.Get(), job, r.px);
                     post(std::move(r));
                 } else if (hot) {
-                    if (loadCached(wic.Get(), job, r.px)) {
-                        r.status = ThumbResult::Ok;
+                    r.status = obtain(wic.Get(), job, r.px);
+                    if (r.status == ThumbResult::Ok) {
+                        if (job.color) { r.color = analyzeColor(r.px); r.analyzed = true; }
+                        bakeCorners(r.px, r.w, r.h, radius);
                     } else {
-                        r.status = generate(wic.Get(), job, r.px);
-                        if (r.status == ThumbResult::Ok) saveCached(wic.Get(), job, r.px);
+                        r.px.clear();
                     }
-                    if (r.status == ThumbResult::Ok) bakeCorners(r.px, r.w, r.h, radius);
-                    else r.px.clear();
                     post(std::move(r));
-                } else if (GetFileAttributesW(cachePath(job).c_str()) == INVALID_FILE_ATTRIBUTES) {
+                } else if (job.color || GetFileAttributesW(cachePath(job).c_str()) == INVALID_FILE_ATTRIBUTES) {
                     double t = nowMs();
-                    r.status = generate(wic.Get(), job, r.px);
-                    if (r.status == ThumbResult::Ok) saveCached(wic.Get(), job, r.px);
+                    r.status = obtain(wic.Get(), job, r.px);
+                    if (r.status == ThumbResult::Ok && job.color) { r.color = analyzeColor(r.px); r.analyzed = r.colorOnly = true; }
                     logf("thumb %.1f ms status=%d", nowMs() - t, int(r.status));
-                    r.px.clear();
-                    if (r.status == ThumbResult::Broken) post(std::move(r));
+                    r.px = {};
+                    if (r.status == ThumbResult::Broken || r.analyzed) post(std::move(r));
                 }
             }
 
@@ -309,6 +308,19 @@ ThumbResult::Status ThumbPool::generate(IWICImagingFactory* wic, const ThumbJob&
         return ThumbResult::Broken;
     for (auto& p : px) p |= 0xFF000000u;   // transparency on black
     return ThumbResult::Ok;
+}
+
+ThumbResult::Status ThumbPool::obtain(IWICImagingFactory* wic, const ThumbJob& j, std::vector<uint32_t>& px) {
+    if (loadCached(wic, j, px)) return ThumbResult::Ok;
+    ThumbResult::Status st = ThumbResult::Broken;
+    if (j.sw) {
+        ThumbJob copy = j;
+        copy.path = screenCopy(j.key, j.sw, j.sh);
+        if (!copy.path.empty()) st = generate(wic, copy, px);
+    }
+    if (st != ThumbResult::Ok) st = generate(wic, j, px);
+    if (st == ThumbResult::Ok) saveCached(wic, j, px);
+    return st;
 }
 
 bool ThumbPool::loadCached(IWICImagingFactory* wic, const ThumbJob& j, std::vector<uint32_t>& px) {

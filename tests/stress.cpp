@@ -40,7 +40,10 @@ int wmain(int argc, wchar_t** argv) {
         std::mt19937 r(seed);
         std::error_code ec;
         while (!stop) {
-            fs::path f = pics / (L"s" + std::to_wstring(r() % 60) + (r() % 2 ? L".jpg" : L".png"));
+            fs::path dir = r() % 3 ? pics : pics / (L"sub" + std::to_wstring(r() % 5));
+            if (dir != pics) fs::create_directories(dir, ec);
+            if (r() % 40 == 0) fs::remove_all(pics / (L"sub" + std::to_wstring(r() % 5)), ec);
+            fs::path f = dir / (L"s" + std::to_wstring(r() % 60) + (r() % 2 ? L".jpg" : L".png"));
             switch (r() % 9) {
                 case 0: case 1: case 2: fs::copy_file(sources[r() % sources.size()], f, fs::copy_options::overwrite_existing, ec); break;
                 case 3: fs::remove(f, ec); break;
@@ -81,6 +84,13 @@ int wmain(int argc, wchar_t** argv) {
         if (!h || WaitForSingleObject(proc, 0) == WAIT_OBJECT_0) { dead = true; break; }
         unsigned k = r() % 100;
         static const WPARAM nav[] = {VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_PRIOR, VK_NEXT, VK_HOME, VK_END};
+        if (r() % 8 == 0) {   // second row only (display scaling 100 %): tabs, colors, order, slider
+            LPARAM at = MAKELPARAM(20 + r() % 1070, 60 + r() % 24);
+            PostMessageW(h, WM_LBUTTONDOWN, 0, at);
+            if (r() % 2) PostMessageW(h, WM_MOUSEMOVE, 0, at + 30);
+            PostMessageW(h, WM_LBUTTONUP, 0, at);
+            if (r() % 3 == 0) PostMessageW(h, WM_KEYDOWN, VK_TAB, 0);
+        }
         if (k < 8) { PostMessageW(h, IsWindowVisible(h) ? WM_KEYDOWN : WM_APP + 12, IsWindowVisible(h) ? VK_ESCAPE : 0, 0); ++toggles; }
         else if (k < 55) PostMessageW(h, WM_KEYDOWN, nav[r() % 8], 0);
         else if (k < 70) PostMessageW(h, WM_CHAR, L"s123450 \b\b\x7f"[r() % 11], 0);

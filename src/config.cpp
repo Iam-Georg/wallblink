@@ -19,6 +19,15 @@ const char kDefault[] =
     "# File names below the pictures: show or hide (Ctrl+N switches)\r\n"
     "names = show\r\n"
     "\r\n"
+    "# Order after the favorites: name, newest or used (Ctrl+S switches)\r\n"
+    "sort = name\r\n"
+    "\r\n"
+    "# Pictures per row, 3 (large) to 6 (small) (Ctrl+mouse wheel changes it)\r\n"
+    "columns = 4\r\n"
+    "\r\n"
+    "# Highlight and light around the mouse: color (of the picture) or white\r\n"
+    "light = color\r\n"
+    "\r\n"
     "# Animations: on, off or system (as set in Windows)\r\n"
     "animations = system\r\n"
     "\r\n"
@@ -107,8 +116,10 @@ struct DirWatch {
         dir = INVALID_HANDLE_VALUE;
         ResetEvent(ov.hEvent);
     }
-    bool open(const std::wstring& path) {
+    bool subtree = false;
+    bool open(const std::wstring& path, bool withSubfolders) {
         close();
+        subtree = withSubfolders;
         dir = CreateFileW(path.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
         return active() && arm();
@@ -118,8 +129,8 @@ struct DirWatch {
         ov = {};
         ov.hEvent = e;
         ResetEvent(e);
-        if (ReadDirectoryChangesW(dir, buf, sizeof buf, FALSE,
-                                  FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE, nullptr,
+        if (ReadDirectoryChangesW(dir, buf, sizeof buf, subtree,
+                                  (subtree ? FILE_NOTIFY_CHANGE_DIR_NAME : 0) | FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE, nullptr,
                                   &ov, nullptr))
             return true;
         CloseHandle(dir);
@@ -176,6 +187,9 @@ Config loadConfig(const std::wstring& file) {
         if (k == L"hotkey") c.hotkeyText = v;
         else if (k == L"folder" && !v.empty()) c.folder = v;
         else if (k == L"names") c.names = lower(v) != L"hide";
+        else if (k == L"sort") c.sort = lower(v) == L"newest" ? Sort::Newest : lower(v) == L"used" ? Sort::Used : Sort::Name;
+        else if (k == L"columns") { if (int n = _wtoi(v.c_str())) c.columns = std::clamp(n, kMinColumns, kMaxColumns); }
+        else if (k == L"light") c.colorLight = lower(v) != L"white";
         else if (k == L"animations") c.motion = lower(v) == L"on" ? Motion::On : lower(v) == L"off" ? Motion::Off : Motion::System;
         else if (k == L"renderer") c.gpu = lower(v) == L"gpu";
     }
@@ -238,6 +252,11 @@ bool writeFolder(const std::wstring& file, const std::wstring& folder) { return 
 bool writeMotion(const std::wstring& file, bool on) { return writeValue(file, L"animations", on ? L"on" : L"off"); }
 bool writeNames(const std::wstring& file, bool show) { return writeValue(file, L"names", show ? L"show" : L"hide"); }
 
+bool writeSort(const std::wstring& file, Sort sort) {
+    return writeValue(file, L"sort", sort == Sort::Newest ? L"newest" : sort == Sort::Used ? L"used" : L"name");
+}
+bool writeColumns(const std::wstring& file, int columns) { return writeValue(file, L"columns", std::to_wstring(columns)); }
+
 bool autostartEnabled() {
     return RegGetValueW(HKEY_CURRENT_USER, kRun, kRunName, RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
 }
@@ -288,7 +307,7 @@ std::vector<FileEntry> Watcher::takeFiles(std::wstring& folder) {
 
 void Watcher::run() {
     auto pics = std::make_unique<DirWatch>(), cfg = std::make_unique<DirWatch>();
-    cfg->open(dataDir_);
+    cfg->open(dataDir_, false);
     std::wstring folder;
     double firstChange = 0;       // 0 = nothing pending
     bool cfgChanged = false, scanNow = true;
@@ -302,15 +321,19 @@ void Watcher::run() {
                 scanNow = true;
             }
         }
-        if (!pics->active() && pics->open(folder)) scanNow = true;   // folder is (back) there
+        if (!pics->active() && pics->open(folder, true)) scanNow = true;   // folder is (back) there
         if (scanNow) {
             scanNow = false;
             firstChange = 0;
             double t = nowMs();
-            auto f = scanFolder(folder);
+            auto f = scanFolder(folder, dataDir_, [&] {
+                std::lock_guard l(m_);
+                return stop_ || folder != folder_;
+            });
             logf("scan: %zu files, %.2f ms", f.size(), nowMs() - t);
             {
                 std::lock_guard l(m_);
+                if (stop_ || folder != folder_) continue;   // incomplete, start over
                 files_ = std::move(f);
                 filesFolder_ = folder;
             }

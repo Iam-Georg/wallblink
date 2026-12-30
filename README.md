@@ -25,8 +25,10 @@
 - **Quiet.** Uses about 9 MB of memory in the background and no CPU time while idle.
 - **Keyboard first.** Type to filter, arrow keys to move, Enter to set.
 - **Ready right away.** Comes with 18 starter pictures in 4K until you choose your own folder.
-- **Just as good with the mouse.** The highlight follows the mouse, and the borders around it light up softly. Everything you need has a button, and pointing at it shows the shortcut.
+- **Just as good with the mouse.** The highlight follows the mouse, and the borders around it light up softly in the color of the picture. Everything you need has a button, and pointing at it shows the shortcut.
 - **See it first.** Hold Space to see the highlighted picture on the full screen.
+- **Find it faster.** Subfolders become tabs, color dots show only pictures in that color, and you can sort by name, newest or most used.
+- **Your size.** Three to six pictures per row, with the slider or <kbd>Ctrl</kbd> + mouse wheel.
 - **Favorites and undo.** Star the pictures you like best and they come first. Ctrl+Z brings back the previous wallpaper.
 - **Smooth.** Short animations that never make you wait. They can be switched off.
 - **Fits in.** Takes its color from your taskbar, and the window is only as tall as your pictures need.
@@ -59,6 +61,10 @@ To start it with Windows, right-click the tray icon and choose **Start with Wind
 | <kbd>Ctrl</kbd>+<kbd>Z</kbd> | Back to the previous wallpaper, up to 20 steps |
 | <kbd>Ctrl</kbd>+<kbd>R</kbd> | Random wallpaper (while the search is empty) |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd> | Random favorite (while the search is empty) |
+| <kbd>Tab</kbd> <kbd>Shift</kbd>+<kbd>Tab</kbd> | Next or previous subfolder |
+| <kbd>Ctrl</kbd>+<kbd>1</kbd> … <kbd>8</kbd> | Show only pictures in that color; again for all colors |
+| <kbd>Ctrl</kbd>+<kbd>S</kbd> | Order: name, newest, most used (favorites always come first) |
+| <kbd>Ctrl</kbd>+<kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd> or mouse wheel | Picture size: larger, smaller, normal |
 | <kbd>Ctrl</kbd>+<kbd>N</kbd> | Show or hide the file names |
 | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Choose another folder |
 | <kbd>Esc</kbd> or click outside | Close without changing anything |
@@ -68,6 +74,7 @@ A check mark shows the wallpaper that is currently set. While you type a search,
 ### With the mouse
 
 - Buttons in the top bar: previous wallpaper, random picture, show or hide the file names, choose a folder.
+- Below them: a tab for each subfolder (the wheel switches, too), color dots, order, and a slider for the picture size.
 - Buttons on the picture under the mouse: star (favorite) and eye (preview). The preview stays open until you click; the wheel goes through the pictures.
 
 ## Configuration
@@ -78,12 +85,21 @@ Settings are in `%LOCALAPPDATA%\Wallblink\config.ini`. Changes apply as soon as 
 # Ctrl, Alt, Shift, Win + letter, digit, F1-F24 or Space
 hotkey = Win+Y
 
-# Folder with your pictures (subfolders are not included).
+# Folder with your pictures. Each subfolder becomes a tab.
 # Leave it empty to use the starter pictures.
 folder = C:\Users\you\Pictures\wallpaper
 
 # File names below the pictures: show or hide (Ctrl+N switches)
 names = show
+
+# Order after the favorites: name, newest or used (Ctrl+S switches)
+sort = name
+
+# Pictures per row, 3 (large) to 6 (small) (Ctrl+mouse wheel changes it)
+columns = 4
+
+# Highlight and light around the mouse: color (of the picture) or white
+light = color
 
 # Animations: on, off or system (as set in Windows)
 animations = system
@@ -92,6 +108,8 @@ animations = system
 # gpu      = graphics card, about 50 MB more memory
 renderer = software
 ```
+
+Hidden folders and links to other folders are skipped, and at most 20,000 pictures are listed.
 
 To go back to the starter pictures later, right-click the tray icon and choose **Use starter pictures**.
 
@@ -137,7 +155,8 @@ Turn off **Start with Windows** in the tray menu and choose **Quit**. Then delet
 ## Roadmap
 
 - Linux version
-- Subfolders
+- Settings inside the window
+- Automatic change, and different pictures for day and night
 - A different wallpaper for each monitor
 
 Ideas and bug reports are welcome in the [issues](https://github.com/Iam-Georg/wallblink/issues).

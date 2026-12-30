@@ -1,5 +1,6 @@
 // The picker window: layout, drawing, input. Runs entirely on the UI thread.
 #pragma once
+#include "config.h"
 #include "gfx.h"
 #include "icons.h"
 #include "system.h"
@@ -19,7 +20,9 @@ public:
     std::function<void(const std::wstring& file, std::vector<std::wstring> lines)> onSave;   // write in the background
     std::function<bool()> motion;              // are animations wanted? Asked each time the window opens
     std::function<void(bool show)> onNames;    // file names were switched on or off
-    std::wstring dataDir;                      // favorites.txt and history.txt are kept here
+    std::function<void(Sort)> onSort;          // changed in the window
+    std::function<void(int)> onColumns;
+    std::wstring dataDir;                      // favorites.txt, history.txt, usage.txt and colors.txt are kept here
     std::wstring starterDir;                   // folder of the built-in pictures, shown under a friendly name
 
     bool create(HINSTANCE inst, const std::wstring& cacheDir, const std::wstring& screenDir, bool hardware);
@@ -34,6 +37,9 @@ public:
     void setHardware(bool on);
     void setNames(bool show);
     void toggleNames();
+    void setSort(Sort s);
+    void setColumns(int n);
+    void setColorLight(bool on);
 
     // Message loop; sleeps completely when idle.
     int run();
@@ -54,13 +60,16 @@ private:
         float pop = 1;       // star was just set
         int busyTries = 0;
         int order = 0;       // position by name
+        int uses = 0;        // how often it was picked
         bool fav = false;
+        bool analyzed = false;   // color is known
+        PictureColor color;
     };
     using ItemPtr = std::shared_ptr<Item>;
 
     struct Layout {
         int dpi = 0, cols = 4, rows = 4;
-        int tileW = 0, tileH = 0, gap = 0, pad = 0, labelH = 0, searchH = 0, rowH = 0;
+        int tileW = 0, tileH = 0, gap = 0, pad = 0, labelH = 0, searchH = 0, headH = 0, rowH = 0;
         int w = 0, h = 0, viewH = 0;
         float s = 1;
     };
@@ -79,11 +88,23 @@ private:
     void scrollTo(float y, bool snap);
     float maxScroll() const;
     int hitTest(POINT p) const;
-    enum Btn { NoBtn, FolderBtn, NamesBtn, RandomBtn, UndoBtn, BtnCount };   // in the top bar
-    enum Part { NoPart, StarPart, EyePart };                                // on a picture
-    Btn overButton(POINT p) const;
+    enum Btn { NoBtn, FolderBtn, NamesBtn, RandomBtn, UndoBtn, SortBtn, SizeBtn, BtnCount, DotBtn = 100, TabBtn = 200 };   // above the pictures
+    enum Part { NoPart, StarPart, EyePart };   // on a picture
+    int overButton(POINT p) const;   // Btn, DotBtn + index in dots_ or TabBtn + index in tabs_
     Part overPart(POINT p, int viewIndex) const;
-    void click(Btn b);
+    void click(int b);
+    void relayout();                 // after a change of the picture size or the file names
+    void changeColumns(int n);       // by the user
+    void slideTo(int x);             // slider for the picture size
+    void changeSort();
+    void setTab(const std::wstring& name);
+    void nextTab(int step);
+    void setHue(int hue);            // -1 = all colors
+    void refilter();
+    void rebuildDots();
+    void saveColors();
+    void drawBar(ID2D1DeviceContext* dc);
+    uint32_t ringColor(const Item* it) const;
     void updateHover(POINT p);
     void drawTip(ID2D1DeviceContext* dc);
     void readCurrent();     // read the active wallpaper from Windows
@@ -94,7 +115,7 @@ private:
     void setCurrent(const std::wstring& path);   // which of our pictures is this wallpaper?
 
     void toggleFavorite(int viewIndex);
-    void sortItems();   // favorites first, then by name
+    void sortItems();   // favorites first, then in the chosen order
 
     // Full-screen preview: a plain window that never takes the focus
     static LRESULT CALLBACK previewProc(HWND, UINT, WPARAM, LPARAM);
@@ -102,6 +123,7 @@ private:
     void showPreview(ThumbResult&& r);
     void endPreview();
 
+    ThumbJob thumbJob(const Item& it) const;
     void requestThumbs();
     void releaseThumbs(bool all);
     void prefetchAll();
@@ -136,6 +158,26 @@ private:
     std::unordered_map<uint64_t, ItemPtr> byKey_;
     std::wstring filter_, status_;
 
+    struct Tab {
+        std::wstring name;   // subfolder, empty = all pictures
+        ComPtr<IDWriteTextLayout> text;
+        float w = 0;
+        D2D1_RECT_F rc{};
+    };
+    std::vector<Tab> tabs_;      // empty if there are no subfolders
+    std::wstring tab_;
+    float tabX_ = 0;             // moved to the left by this much if they do not fit
+    std::vector<int> dots_;      // hues that occur in this folder
+    D2D1_RECT_F dotRc_[HueCount]{};
+    int hue_ = -1;
+    Sort sort_ = Sort::Name;
+    int columns_ = kDefaultColumns;
+    float trackL_ = 0, trackR_ = 0;   // slider
+    bool sizing_ = false;             // slider is being dragged
+    int wheel_ = 0;                   // Ctrl+wheel, not yet a whole notch
+    std::unordered_map<std::wstring, int> uses_;          // by path in lower case, from all folders
+    std::unordered_map<uint64_t, PictureColor> colors_;   // by key
+
     std::unordered_set<std::wstring> favs_;   // paths in lower case, from all folders
     bool resort_ = false;                     // favorites changed; sorted when the window closes
     std::vector<std::wstring> history_;       // earlier wallpapers, newest last
@@ -152,7 +194,7 @@ private:
     uint64_t inUse_ = 0;     // key of the prepared copy that Windows currently uses, from any folder
     uint64_t current_ = 0;   // key of the active wallpaper, 0 = not in this folder
     int sel_ = 0, hover_ = -1;
-    Btn hot_ = NoBtn;        // under the mouse
+    int hot_ = NoBtn;        // button under the mouse, see overButton()
     Part part_ = NoPart;
     bool tracking_ = false;  // Windows reports when the mouse leaves the window
     D2D1_RECT_F btn_[BtnCount]{};
@@ -163,7 +205,11 @@ private:
     // Animations; input never waits for them
     // The mouse is a lamp behind the pictures: borders near it light up, weaker with distance.
     ComPtr<ID2D1RadialGradientBrush> light_;
-    void buildLight();
+    void buildLight(uint32_t color);
+    bool colorLight_ = true;
+    uint32_t lightColor_ = 0;                           // of the brush light_
+    uint32_t lampFrom_ = 0, lampTo_ = 0, lampNow_ = 0;  // fades from picture to picture
+    float lampMix_ = 1;
     D2D1_POINT_2F lamp_{};           // position of the lamp
     bool lampOn_ = false;            // off while the keyboard is used
     float lampA_ = 0;

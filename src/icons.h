@@ -3,7 +3,7 @@
 #include "util.h"
 #include <d2d1_1.h>
 
-enum class Icon { Undo, Shuffle, Names, Folder, Star, Eye, Search, Check, Count };
+enum class Icon { Undo, Shuffle, Names, Folder, Star, Eye, Search, Check, Sort, Picture, Count };
 
 class IconSet {
 public:

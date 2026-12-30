@@ -1,6 +1,6 @@
 // Thumbnail generation and disk cache on background threads.
 #pragma once
-#include "util.h"
+#include "colors.h"
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -12,6 +12,8 @@ struct ThumbJob {
     std::wstring path;
     int w = 0, h = 0;       // target size in pixels
     bool screen = false;    // screen-sized copy for fast setting instead of a thumbnail
+    bool color = false;     // colors of this picture are not known yet
+    int sw = 0, sh = 0;     // screen size: a prepared copy is much faster to shrink than a large original
 };
 
 struct ThumbResult {
@@ -19,6 +21,9 @@ struct ThumbResult {
     uint64_t key = 0;
     int w = 0, h = 0;
     bool preview = false;
+    bool analyzed = false;    // color is valid
+    bool colorOnly = false;   // prepared in the background, without pixels
+    PictureColor color;
     Status status = Broken;
     std::vector<uint32_t> px;   // BGRA, premultiplied, corners already rounded
 };
@@ -46,6 +51,8 @@ private:
     void post(ThumbResult&& r);
     std::wstring cachePath(const ThumbJob& j) const;
     ThumbResult::Status generate(IWICImagingFactory* wic, const ThumbJob& j, std::vector<uint32_t>& px);
+    // From the cache, or newly made and added to the cache
+    ThumbResult::Status obtain(IWICImagingFactory* wic, const ThumbJob& j, std::vector<uint32_t>& px);
     bool loadCached(IWICImagingFactory* wic, const ThumbJob& j, std::vector<uint32_t>& px);
     void saveCached(IWICImagingFactory* wic, const ThumbJob& j, std::vector<uint32_t>& px, int w = 0, int h = 0);
     void prune(const std::wstring& dir, const std::vector<uint64_t>& keep);

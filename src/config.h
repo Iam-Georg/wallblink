@@ -6,6 +6,9 @@
 enum class Motion { System, On, Off };
 bool motionActive(Motion m);
 
+enum class Sort { Name, Newest, Used };
+constexpr int kMinColumns = 3, kMaxColumns = 6, kDefaultColumns = 4;
+
 struct Config {
     std::wstring hotkeyText = L"Win+Y";
     UINT mods = MOD_WIN, vk = 'Y';
@@ -15,6 +18,9 @@ struct Config {
     bool gpu = false;
     bool names = true;      // file names below the pictures
     Motion motion = Motion::System;
+    Sort sort = Sort::Name;
+    int columns = kDefaultColumns;   // pictures per row
+    bool colorLight = true;          // highlight in the color of the picture instead of white
 };
 
 // Creates the file with default values if it is missing.
@@ -26,6 +32,8 @@ bool chooseFolder(const std::wstring& file);
 bool writeFolder(const std::wstring& file, const std::wstring& folder);
 bool writeNames(const std::wstring& file, bool show);
 bool writeMotion(const std::wstring& file, bool on);
+bool writeSort(const std::wstring& file, Sort sort);
+bool writeColumns(const std::wstring& file, int columns);
 
 bool autostartEnabled();
 void setAutostart(bool on);

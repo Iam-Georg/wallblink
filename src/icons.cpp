@@ -27,6 +27,11 @@ const char* const kPaths[] = {
     "m21 21-4.34-4.34M3 11a8 8 0 1 0 16 0a8 8 0 1 0-16 0",
     // check
     "M20 6 9 17l-5-5",
+    // arrow-down-up
+    "m3 16 4 4 4-4M7 20V4M21 8l-4-4-4 4M17 4v16",
+    // image
+    "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM7 9a2 2 0 1 0 4 0a2 2 0 1 0-4 0"
+    "M21 15l-3.086-3.086a2 2 0 0 0-2.828 0L6 21",
 };
 static_assert(std::size(kPaths) == size_t(Icon::Count));
 

@@ -11,10 +11,13 @@ struct FileEntry {
     std::wstring name;   // file name with extension
     std::wstring path;
     uint64_t key = 0;    // hash of path, modification time and size
+    std::wstring tab;    // subfolder directly below the picture folder, empty = in the folder itself
+    uint64_t added = 0;  // created or changed, whichever is later
 };
 
-// Reads the folder (not recursive), naturally sorted by name.
-std::vector<FileEntry> scanFolder(const std::wstring& folder);
+// Reads the folder and its subfolders, naturally sorted by name. Hidden folders, links and `skip` are left out.
+// cancel is asked before each folder.
+std::vector<FileEntry> scanFolder(const std::wstring& folder, const std::wstring& skip, const std::function<bool()>& cancel);
 
 // Sets the picture on all monitors in "Fill" mode. May take a while -> never call on the UI thread.
 HRESULT setWallpaper(const std::wstring& path);
