@@ -22,7 +22,7 @@
 
 - **Instant.** The window is on screen about 15 ms after the hotkey.
 - **Small.** One .exe of about 1 MB, no installer, no admin rights, no runtime to install.
-- **Quiet.** Uses about 9 MB of memory in the background and no CPU time while idle.
+- **Quiet.** Uses about 9 to 13 MB of memory in the background and no CPU time while idle.
 - **Keyboard first.** Type to filter, arrow keys to move, Enter to set.
 - **Ready right away.** Comes with 18 starter pictures in 4K until you choose your own folder.
 - **Just as good with the mouse.** The highlight follows the mouse, and the borders around it light up softly in the color of the picture. Everything you need has a button, and pointing at it shows the shortcut.
@@ -123,7 +123,7 @@ Measured on one PC: Windows 11, 1920×1080 at 165 Hz, software renderer.
 | Enter to changed desktop | 47–84 ms (16 changes, pictures already prepared) |
 | Space to full-screen preview | 8.5 ms on average, 10 ms at most (34 previews, pictures already prepared) |
 | Scrolling | 165 frames per second with 2000 pictures |
-| Memory while closed | about 9 MB (private working set) |
+| Memory while closed | about 9 to 13 MB, 16 MB with 2000 pictures (private working set) |
 | CPU while idle | 0 ms in 20 s |
 
 The first time it sees a folder, Wallblink prepares thumbnails and screen-sized copies in the background. Until that is finished, it uses more memory, and setting a large picture can take longer.

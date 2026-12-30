@@ -22,7 +22,13 @@ static void key(WORD vk, bool up, wchar_t uni = 0) {
 }
 static void tap(WORD vk) { key(vk, false); key(vk, true); }
 static const bool g_win = GetEnvironmentVariableW(L"BENCH_ALT", nullptr, 0) == 0;   // Win+Y or Ctrl+Alt+W
+static bool gameInFront() {
+    wchar_t c[64] = L"";
+    GetClassNameW(GetForegroundWindow(), c, 64);
+    return !wcscmp(c, L"UnrealWindow");
+}
 static double hotkeyDown() {
+    if (gameInFront()) { printf("ABORTED: a game is in front\n"); fflush(stdout); ExitProcess(3); }
     if (g_win) key(VK_LWIN, false);
     else { key(VK_CONTROL, false); key(VK_MENU, false); }
     double t = nowMs();
@@ -99,7 +105,7 @@ static void stats(const char* n, std::vector<double> v) {
 }
 
 static HWND previewWnd() { return FindWindowW(L"WallblinkPreview", nullptr); }
-static void shot(const wchar_t* file, HWND target) {
+static void shot(const wchar_t* file, HWND target, bool windowOnly = false) {
     RECT r{0, 0, 1, 1};
     GetWindowRect(target, &r);
     int m = 0, w = r.right - r.left + 2 * m, h = r.bottom - r.top + 2 * m;
@@ -109,7 +115,8 @@ static void shot(const wchar_t* file, HWND target) {
     void* bits = nullptr;
     HBITMAP b = CreateDIBSection(d, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
     SelectObject(d, b);
-    BitBlt(d, 0, 0, w, h, s, r.left - m, r.top - m, SRCCOPY);
+    if (windowOnly) PrintWindow(target, d, 2 /* PW_RENDERFULLCONTENT */);   // without other windows on top of it
+    else BitBlt(d, 0, 0, w, h, s, r.left - m, r.top - m, SRCCOPY);
     ComPtr<IWICImagingFactory> wic;
     ComPtr<IWICStream> st;
     ComPtr<IWICBitmapEncoder> e;
@@ -194,13 +201,14 @@ int wmain(int argc, wchar_t** argv) {
         for (int i = 2; i < argc; ++i) {
             std::wstring a = argv[i], v;
             if (auto p = a.find(L':'); p != a.npos) { v = a.substr(p + 1); a = a.substr(0, p); }
-            if (a == L"key" || a == L"ctrl" || a == L"text" || a == L"down" || a == L"cshift" || a == L"rdown") guard();
+            if (a == L"key" || a == L"click" || a == L"wheel" || a == L"ctrl" || a == L"text" || a == L"down" || a == L"cshift" || a == L"rdown") guard();
             if (a == L"key") tap(WORD(wcstol(v.c_str(), nullptr, 0)));
             else if (a == L"ctrl") { key(VK_CONTROL, false); tap(WORD(wcstol(v.c_str(), nullptr, 0))); key(VK_CONTROL, true); }
             else if (a == L"text") for (wchar_t c : v) { guard(); key(0, false, c); key(0, true, c); Sleep(8); }
             else if (a == L"wheel") wheel(_wtoi(v.c_str()) * 120);
             else if (a == L"wait") Sleep(_wtoi(v.c_str()));
             else if (a == L"shot") shot(v.c_str(), wnd());
+            else if (a == L"shotw") shot(v.c_str(), wnd(), true);
             else if (a == L"shotp") shot(v.c_str(), previewWnd());
             else if (a == L"pv") printf("preview=%d foreground=%d\n", previewWnd() && IsWindowVisible(previewWnd()), GetForegroundWindow() == wnd());
             else if (a == L"down") key(WORD(wcstol(v.c_str(), nullptr, 0)), false);
